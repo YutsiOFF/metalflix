@@ -1,41 +1,44 @@
-import { useEffect, useRef, useState, type CSSProperties, type FocusEvent, type PointerEvent as ReactPointerEvent, type TouchEvent } from "react";
-import { ChevronLeft, ChevronRight, Play, Sparkles } from "lucide-react";
-import type { Title } from "../lib/catalog";
-import { GENRE_LABEL } from "../lib/catalog";
+import { useEffect, useRef, useState } from "react";
+import { Info, Play } from "lucide-react";
+import { GENRE_LABEL, type Title } from "../lib/catalog";
 import { loadBackdrops } from "../lib/artwork";
 import { loadSynopses } from "../lib/synopsis";
+import { kindLabel, matchScore } from "../selectors";
 
 interface HeroProps {
   items: Title[];
   onPlay: (item: Title) => void;
+  onInfo: (item: Title) => void;
 }
 
 const ROTATE_MS = 9000;
 
-/** Moviez only stores w500 posters; the untouched file is the sharp one. */
-const fullSize = (poster: string) => poster.replace("/w500/", "/original/");
+/** Moviez ne stocke que des affiches w500 : l'original est le fichier net. */
+const fullPoster = (url: string) => url.replace("/w500/", "/original/");
+/** Le fond du hero est large : on demande la taille qui va bien. */
+const wide = (url: string) => url.replace(/\/t\/p\/(?:original|w\d+)\//, "/t/p/w1280/");
 
 /**
- * One title at a time, full width behind the headline, with the film's real
- * 16:9 backdrop when Moviez's viewer page exposes it — a portrait poster
- * cropped into a banner cuts faces in half. The image fades out towards the
- * bottom so the hero melts into the page instead of ending on a hard edge.
- *
- * The dots sit in the middle of the hero and the active one fills over the same
- * interval as the rotation, so the change is expected instead of sudden.
+ * Hero « mode fondu » : deux couches de fond qui se croisent (opacité 1,4 s),
+ * vignettage en trois dégradés, badge, méta, résumé sur trois lignes, boutons
+ * Lecture / Plus d'infos et pastilles de progression en bas à droite.
  */
-export default function Hero({ items, onPlay }: HeroProps) {
+export default function Hero({ items, onPlay, onInfo }: HeroProps) {
   const [index, setIndex] = useState(0);
   const [paused, setPaused] = useState(false);
   const [backdrops, setBackdrops] = useState<Record<string, string>>({});
   const [synopses, setSynopses] = useState<Record<number, string>>({});
   const count = items.length;
 
+  const first = items[0];
+  const [slots, setSlots] = useState<[string, string]>(() => [first?.poster ? fullPoster(first.poster) : "", ""]);
+  const slotsRef = useRef(slots);
+  slotsRef.current = slots;
+
   useEffect(() => {
     if (index >= count) setIndex(0);
   }, [count, index]);
 
-  // A hidden tab stops the clock too, so the bar and the slide stay together.
   const [hidden, setHidden] = useState(() => typeof document !== "undefined" && document.hidden);
   useEffect(() => {
     const onVisibility = () => setHidden(document.hidden);
@@ -43,46 +46,18 @@ export default function Hero({ items, onPlay }: HeroProps) {
     return () => document.removeEventListener("visibilitychange", onVisibility);
   }, []);
 
-  /**
-   * One timeout per slide, restarted whenever the slide changes and resumed
-   * (not restarted) after a pause. The old setInterval ignored dot clicks and
-   * restarted on every hover, so the red bar could finish while the slide
-   * stayed put. The bar's CSS animation pauses on the same flag.
-   */
-  const elapsed = useRef(0);
-  const shownIndex = useRef(index);
-  const stopped = paused || hidden;
+  // Rotation : un minuteur par titre, remis à zéro quand on change de titre.
   useEffect(() => {
-    if (shownIndex.current !== index) {
-      shownIndex.current = index;
-      elapsed.current = 0;
-    }
-    if (stopped || count < 2) return;
-    const started = Date.now();
-    const timer = window.setTimeout(
-      () => setIndex((value) => (value + 1) % count),
-      Math.max(0, ROTATE_MS - elapsed.current),
-    );
-    return () => {
-      window.clearTimeout(timer);
-      elapsed.current += Date.now() - started;
-    };
-  }, [index, stopped, count]);
+    if (paused || hidden || count < 2) return;
+    const timer = window.setTimeout(() => setIndex((value) => (value + 1) % count), ROTATE_MS);
+    return () => window.clearTimeout(timer);
+  }, [count, hidden, index, paused]);
 
-  // Keyboard focus pauses; a mouse click on a dot or « Lecture » must not
-  // leave the carousel frozen until something else is clicked.
-  function onFocusIn(event: FocusEvent<HTMLElement>) {
-    try {
-      if ((event.target as HTMLElement).matches(":focus-visible")) setPaused(true);
-    } catch {
-      // Old TV browsers without :focus-visible: never pause on focus.
-    }
-  }
-
+  // Les fonds 16:9 viennent de la page visionneuse du proxy (artwork.ts) ;
+  // l'affiche sert de repli quand un titre n'en a pas.
   useEffect(() => {
     if (!items.length) return;
     let alive = true;
-    // Series stills come from their own id space (see loadBackdrops).
     const films = items.filter((entry) => entry.type !== "series").map((entry) => entry.id);
     const shows = items.filter((entry) => entry.type === "series").map((entry) => entry.id);
     Promise.all([loadBackdrops(films), loadBackdrops(shows, true)]).then(([a, b]) => {
@@ -96,120 +71,104 @@ export default function Hero({ items, onPlay }: HeroProps) {
     };
   }, [items]);
 
-  /**
-   * Finger swipe anywhere on the hero: left = next, right = previous. Only a
-   * clearly horizontal gesture counts, so scrolling the page down still works.
-   */
-  const swipe = useRef<{ x: number; y: number; t: number } | null>(null);
-  function onTouchStart(event: TouchEvent<HTMLElement>) {
-    if (event.touches.length !== 1) {
-      swipe.current = null;
-      return;
-    }
-    const touch = event.touches[0];
-    swipe.current = { x: touch.clientX, y: touch.clientY, t: Date.now() };
-  }
-  function onTouchEnd(event: TouchEvent<HTMLElement>) {
-    const start = swipe.current;
-    swipe.current = null;
-    if (!start || count < 2) return;
-    const touch = event.changedTouches[0];
-    if (!touch) return;
-    const dx = touch.clientX - start.x;
-    const dy = touch.clientY - start.y;
-    const fast = Date.now() - start.t < 300;
-    if (Math.abs(dx) < (fast ? 30 : 50) || Math.abs(dx) < Math.abs(dy) * 1.2) return;
-    setIndex((value) => (value + (dx < 0 ? 1 : -1) + count) % count);
-  }
-
-  // Hover pauses only for a real mouse: a tap on a phone fires mouseenter and
-  // never the matching mouseleave, which froze the carousel.
-  const hoverOn = (event: ReactPointerEvent) => {
-    if (event.pointerType === "mouse") setPaused(true);
-  };
-  const hoverOff = (event: ReactPointerEvent) => {
-    if (event.pointerType === "mouse") setPaused(false);
-  };
+  // Chaque titre occupe l'une des deux couches : l'autre garde l'image
+  // précédente pour que le fondu ait toujours quelque chose à recouvrir.
+  useEffect(() => {
+    const item = items[index];
+    if (!item) return;
+    const url = backdrops[String(item.id)] || (item.poster ? fullPoster(item.poster) : "");
+    if (!url) return;
+    const slot = index % 2;
+    setSlots((previous) => {
+      if (previous[slot] === url) return previous;
+      return slot === 0 ? [url, previous[1]] : [previous[0], url];
+    });
+  }, [backdrops, index, items]);
 
   const item = items[index] ?? items[0];
   if (!item) return null;
 
-  const go = (delta: number) => setIndex((value) => (value + delta + count) % count);
-  const kind = item.category === "anime" ? "ANIME" : item.type === "series" ? "SÉRIE" : "FILM";
+  const activeSlot = index % 2;
+  const score = matchScore(item);
   const synopsis = synopses[item.id];
+  const badge =
+    item.category === "anime" ? "ANIME À LA UNE" : item.type === "series" ? "SÉRIE À LA UNE" : "FILM À LA UNE";
 
   return (
     <section
-      className="mf-hero"
+      className="mx-hero"
       aria-roledescription="carrousel"
       aria-label="À la une"
-      style={{ "--mf-rotate": `${ROTATE_MS}ms` } as CSSProperties}
-      onFocusCapture={onFocusIn}
-      onBlurCapture={() => setPaused(false)}
-      onTouchStart={onTouchStart}
-      onTouchEnd={onTouchEnd}
-      onTouchCancel={() => (swipe.current = null)}
+      onMouseEnter={() => setPaused(true)}
+      onMouseLeave={() => setPaused(false)}
     >
-      <div className="mf-hero__stills" aria-hidden="true">
-        {items.map((entry, position) => (
-          <img
-            key={entry.id}
-            className={`mf-hero__still${position === index ? " is-active" : ""}`}
-            src={backdrops[String(entry.id)] || fullSize(entry.poster)}
-            alt=""
-            decoding="async"
-            loading={position < 2 ? "eager" : "lazy"}
-          />
-        ))}
-      </div>
-      <div className="mf-hero__veil" aria-hidden="true" />
+      <div
+        className={`mx-hero__layer${activeSlot === 0 ? " is-active" : ""}`}
+        style={slots[0] ? { backgroundImage: `url("${wide(slots[0])}")` } : undefined}
+        aria-hidden="true"
+      />
+      <div
+        className={`mx-hero__layer${activeSlot === 1 ? " is-active" : ""}`}
+        style={slots[1] ? { backgroundImage: `url("${wide(slots[1])}")` } : undefined}
+        aria-hidden="true"
+      />
+      <div className="mx-hero__veil" aria-hidden="true" />
 
-      <div className="mf-hero__inner" onPointerEnter={hoverOn} onPointerLeave={hoverOff}>
-        <p className="mf-eyebrow">
-          <Sparkles size={14} /> À la une aujourd'hui
-        </p>
-        <h1 className="mf-hero__title">{item.title}</h1>
-        <div className="mf-hero__meta">
-          <span className="mf-chip">{kind}</span>
-          <span className="mf-hero__year">{item.year || "—"}</span>
+      <div className="mx-hero__content" key={item.id}>
+        <span className="mx-hero__badge">
+          <b className="mx-m" aria-hidden="true">
+            M
+          </b>
+          {badge}
+        </span>
+
+        <h1 className="mx-hero__title">{item.title}</h1>
+
+        <div className="mx-hero__meta">
+          {score != null ? <span className="mx-match">{score} % recommandé</span> : null}
+          <span>{item.year || "—"}</span>
+          <span className="mx-age">HD</span>
           {item.genres.length ? (
-            <span className="mf-hero__genres">{item.genres.slice(0, 2).map((key) => GENRE_LABEL[key]).join(" · ")}</span>
-          ) : null}
+            <span className="mx-hero__genres">
+              {item.genres.slice(0, 2).map((key) => GENRE_LABEL[key]).join(" · ")}
+            </span>
+          ) : (
+            <span className="mx-hero__genres">{kindLabel(item)}</span>
+          )}
         </div>
-        {synopsis ? <p className="mf-hero__synopsis">{synopsis}</p> : null}
-        <div className="mf-hero__actions">
-          <button type="button" className="mf-btn mf-btn--primary" onClick={() => onPlay(item)}>
-            <Play size={17} strokeWidth={2.4} /> Lecture
+
+        {synopsis ? <p className="mx-hero__overview">{synopsis}</p> : null}
+
+        <div className="mx-hero__actions">
+          <button type="button" className="mx-btn-play" onClick={() => onPlay(item)}>
+            <Play size={18} strokeWidth={0} fill="currentColor" /> Lecture
+          </button>
+          <button type="button" className="mx-btn-info" onClick={() => onInfo(item)}>
+            <Info size={18} strokeWidth={2.2} /> Plus d&apos;infos
           </button>
         </div>
       </div>
 
       {count > 1 ? (
-        <div
-          className={`mf-hero__nav${stopped ? " is-paused" : ""}`}
-          onPointerEnter={hoverOn}
-          onPointerLeave={hoverOff}
-        >
-          <button type="button" className="mf-hero__arrow" aria-label="Titre précédent" onClick={() => go(-1)}>
-            <ChevronLeft size={16} />
-          </button>
-          <div className="mf-hero__dots">
-            {items.map((entry, position) => (
-              <button
-                key={entry.id}
-                type="button"
-                className={position === index ? "is-active" : ""}
-                aria-label={`Voir ${entry.title}`}
-                aria-current={position === index ? "true" : undefined}
-                onClick={() => setIndex(position)}
-              >
-                <span className="mf-hero__fill" />
-              </button>
-            ))}
-          </div>
-          <button type="button" className="mf-hero__arrow" aria-label="Titre suivant" onClick={() => go(1)}>
-            <ChevronRight size={16} />
-          </button>
+        <div className="mx-hero__dots" aria-label="Titres à la une">
+          {items.map((entry, position) => (
+            <button
+              key={entry.id}
+              type="button"
+              className={`mx-dot${position === index ? " is-active" : ""}`}
+              aria-label={`Voir ${entry.title}`}
+              aria-current={position === index ? "true" : undefined}
+              onClick={() => setIndex(position)}
+            >
+              <span
+                className="mx-dot__fill"
+                style={{
+                  animationDuration: `${ROTATE_MS}ms`,
+                  animationPlayState: paused || hidden ? "paused" : "running",
+                }}
+              />
+            </button>
+          ))}
         </div>
       ) : null}
     </section>

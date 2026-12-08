@@ -1,31 +1,24 @@
-import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { Clapperboard, Film, Flame, Library as LibraryIcon, LogIn, Menu, Search, Sparkles, Tv, X } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { Film, Flame, Sparkles, TrendingUp, Tv } from "lucide-react";
 import {
-  CATEGORY_LABEL,
   GENRE_LABEL,
   GENRE_ORDER,
   PAGE_SIZE,
   PLATFORM_LABEL,
-  PLATFORM_ORDER,
-  countByCategory,
   findTitle,
+  heroPicks,
   loadCatalog,
   loadFreshAdditions,
   loadRestCatalog,
   mergeTitles,
-  heroPicks,
-  ratedTop,
-  seriesTop,
   searchTitles,
-  yearsOf,
-  type Category,
   type GenreKey,
   type PlatformKey,
   type Title,
 } from "./lib/catalog";
 import { buildSagas, loadSagaSources, type SagaSource } from "./lib/sagas";
 import SagasPage from "./components/SagasPage";
-import { STUDIO_LABEL, STUDIO_ORDER, loadStudios, titleKey, type StudioKey, type StudioSets } from "./lib/studios";
+import { STUDIO_LABEL, loadStudios, titleKey, type StudioKey, type StudioSets } from "./lib/studios";
 import { currentProfileId, listProfiles, signOut, type Profile } from "./lib/accounts";
 import {
   clearHistory,
@@ -41,74 +34,65 @@ import {
   type Library,
   type LibraryItem,
 } from "./lib/library";
-import Dropdown from "./components/Dropdown";
+import Navbar, { type NavKey } from "./components/Navbar";
 import Hero from "./components/Hero";
 import ResumeRail from "./components/ResumeRail";
-import StudioRail from "./components/StudioRail";
 import TopRail from "./components/TopRail";
 import Rail from "./components/Rail";
-import PosterCard from "./components/PosterCard";
+import Showcase from "./components/Showcase";
+import SagaRail from "./components/SagaRail";
+import BrandsStrip, { type BrandTile } from "./components/BrandsStrip";
+import BrowseView, { type BrowseSort, type BrowseTab } from "./components/BrowseView";
 import PlayerModal, { type PlaySubject } from "./components/PlayerModal";
 import DirectLookup from "./components/DirectLookup";
 import AccountModal from "./components/AccountModal";
 import AccountPage from "./components/AccountPage";
 import InstallButton from "./components/InstallButton";
 import UpdateNotice from "./components/UpdateNotice";
+import { bestMovies, bestSeries, noteOf, trending as trendingRow } from "./selectors";
 
-type Filter = Category | "all" | "nouveaute";
-type Sort = "default" | "recent" | "oldest";
 type Route =
   | { name: "home" }
   | { name: "account" }
   | { name: "sagas"; id: string | null }
   | { name: "title"; id: number };
 
-const FILTERS: Filter[] = ["all", "film", "serie", "anime", "nouveaute"];
-const FILTER_LABEL: Record<Filter, string> = { ...CATEGORY_LABEL, nouveaute: "Nouveautés" };
-/** Genres worth their own row on the home page, most browsed first. */
-const GENRE_ROWS: GenreKey[] = ["horror", "action", "comedy", "scifi", "thriller", "drama", "animation", "romance"];
-/** "Nouveautés" only lists what actually came out: this year and the last one. */
-const CURRENT_YEAR = new Date().getFullYear();
-const NEW_SINCE = CURRENT_YEAR - 1;
-const TODAY = new Date().toISOString().slice(0, 10);
+/** Le bandeau de la maquette : mêmes huit tuiles, dans le même ordre,
+    avec les mêmes halos. */
+const BRANDS: { key: string; label: string; glow: string }[] = [
+  { key: "disney", label: "Disney", glow: "rgba(0, 114, 210, 0.35)" },
+  { key: "pixar", label: "Pixar", glow: "rgba(255, 255, 255, 0.25)" },
+  { key: "marvel", label: "Marvel", glow: "rgba(230, 36, 41, 0.42)" },
+  { key: "dc", label: "DC Comics", glow: "rgba(4, 118, 242, 0.42)" },
+  { key: "canal", label: "Canal+", glow: "rgba(255, 255, 255, 0.3)" },
+  { key: "netflix", label: "Netflix Originals", glow: "rgba(229, 9, 20, 0.45)" },
+  { key: "starwars", label: "Star Wars", glow: "rgba(255, 215, 0, 0.3)" },
+  { key: "appletv", label: "Apple TV+", glow: "rgba(255, 255, 255, 0.28)" },
+];
 
-/**
- * Already out, with a date we could check. A title the API added after the
- * build (`fresh`) carries the year the API announced, and a film that was only
- * announced carries one that does not exist yet: neither may reach a row.
- */
-function isReleased(item: Title): boolean {
-  if (item.pending || item.fresh) return false;
-  if (item.date) return item.date <= TODAY;
-  return item.year > 0 && item.year <= CURRENT_YEAR;
-}
-
-/** Released and with a poster: the pool rows draw from. */
-function posterPool(list: Title[]): Title[] {
-  return list.filter((item) => item.poster && isReleased(item));
-}
-
-/** Newest first, capped at one row. */
-function freshTitles(list: Title[], limit = 40): Title[] {
-  return list
-    .filter((item) => isReleased(item) && item.year >= NEW_SINCE && item.year <= CURRENT_YEAR)
-    .sort((a, b) => b.year - a.year)
-    .slice(0, limit);
-}
-const SORT_LABEL: Record<Sort, string> = {
-  default: "Pertinence",
-  recent: "Année ↓",
-  oldest: "Année ↑",
+const SECTION_OF: Record<Exclude<NavKey, "home">, string> = {
+  top10: "section-top10-series",
+  series: "section-series",
+  movies: "section-movies",
+  sagas: "section-sagas",
+  continue: "section-continue",
 };
 
-interface HomeRow {
-  key: string;
-  head: string;
-  icon?: ReactNode;
-  items: Title[];
-  total?: number;
-  large?: boolean;
-  onSeeAll?: () => void;
+const CURRENT_YEAR = new Date().getFullYear();
+
+/**
+ * L'écran de lancement anime les 2,25 premières secondes : le catalogue, les
+ * sagas et les studios ne se chargent qu'à sa fin, sinon leur lecture et leur
+ * rendu coupent l'animation.
+ */
+function afterSplash(run: () => void): () => void {
+  if (!document.body.classList.contains("splash-lock")) {
+    run();
+    return () => undefined;
+  }
+  const onDone = () => run();
+  window.addEventListener("metalflix:splash-done", onDone, { once: true });
+  return () => window.removeEventListener("metalflix:splash-done", onDone);
 }
 
 function parseHash(): Route {
@@ -139,7 +123,7 @@ function subjectFor(catalog: Title[], id: number): PlaySubject | null {
 
 export default function App() {
   const [route, setRoute] = useState<Route>(parseHash);
-  // The page under an open title: the sheet opens over the sagas page too.
+  // La page sous un titre ouvert : la fiche passe aussi par-dessus les sagas.
   const [backPage, setBackPage] = useState<Route>(() => {
     const first = parseHash();
     return first.name === "title" ? { name: "home" } : first;
@@ -149,44 +133,56 @@ export default function App() {
   }, [route]);
   const page = route.name === "title" ? backPage : route;
 
-  // Sagas load the first time the page is visited, then stay cached.
+  // Les sagas sont chargées une fois (Wikidata, cache une semaine), pour la
+  // page Sagas comme pour la rangée de l'accueil.
   const [sagaSources, setSagaSources] = useState<SagaSource[] | null>(null);
   const [sagasFailed, setSagasFailed] = useState(false);
   useEffect(() => {
-    if (page.name !== "sagas" || sagaSources) return;
+    if (sagaSources) return;
     let alive = true;
-    setSagasFailed(false);
-    loadSagaSources()
-      .then((sources) => {
-        if (alive) setSagaSources(sources);
-      })
-      .catch(() => {
-        if (alive) setSagasFailed(true);
-      });
+    const stop = afterSplash(() => {
+      setSagasFailed(false);
+      loadSagaSources()
+        .then((sources) => {
+          if (alive) setSagaSources(sources);
+        })
+        .catch(() => {
+          if (alive) setSagasFailed(true);
+        });
+    });
     return () => {
       alive = false;
+      stop();
     };
-  }, [page.name, sagaSources]);
-  const [filter, setFilter] = useState<Filter>("all");
+  }, [sagaSources]);
+
+  const [view, setView] = useState<"home" | "browse">("home");
+  const [navKey, setNavKey] = useState<NavKey>("home");
+  const [tab, setTab] = useState<BrowseTab>("all");
   const [genre, setGenre] = useState<GenreKey | "all">("all");
-  const [year, setYear] = useState<number | "all">("all");
+  const [sort, setSort] = useState<BrowseSort>("default");
   const [platform, setPlatform] = useState<PlatformKey | "all">("all");
-  // Marvel / DC: a studio tile filters like a service tile (lib/studios.ts).
+  // Marvel / DC : une tuile de studio filtre comme une tuile de chaîne.
   const [studio, setStudio] = useState<StudioKey | "all">("all");
+  // Tuile du bandeau actuellement active (elle ne correspond pas toujours à
+  // l'état de filtre : Pixar = Disney + animation, Star Wars = sagas).
+  const [activeBrandKey, setActiveBrandKey] = useState<string | null>(null);
   const [studioSets, setStudioSets] = useState<StudioSets | null>(null);
   useEffect(() => {
     let alive = true;
-    loadStudios()
-      .then((sets) => {
-        if (alive) setStudioSets(sets);
-      })
-      .catch(() => {});
+    const stop = afterSplash(() => {
+      loadStudios()
+        .then((sets) => {
+          if (alive) setStudioSets(sets);
+        })
+        .catch(() => {});
+    });
     return () => {
       alive = false;
+      stop();
     };
   }, []);
-  const scrollToResults = useRef(false);
-  const [sort, setSort] = useState<Sort>("default");
+
   const [query, setQuery] = useState("");
   const [visible, setVisible] = useState(PAGE_SIZE);
   const [manual, setManual] = useState<PlaySubject | null>(null);
@@ -194,18 +190,17 @@ export default function App() {
     id: number;
     season: number;
     episode: number;
-    /** 0–1, the position the viewer had reached in that episode. */
+    /** 0–1, la position atteinte dans cet épisode. */
     progress?: number;
+    /** La même position en secondes : elle ne dépend pas de la durée estimée. */
+    seconds?: number;
   } | null>(null);
   const [authOpen, setAuthOpen] = useState(false);
-  // Only the phone layout reads this: there the filters and the account live
-  // behind a button instead of sharing the header row.
-  const [navOpen, setNavOpen] = useState(false);
   const [profile, setProfile] = useState<Profile | null>(() => {
     const id = currentProfileId();
     return id ? listProfiles().find((p) => p.id === id) ?? null : null;
   });
-  // Signed-out viewers still get history and the resume rail, under a local id.
+  // Sans profil, l'historique et la reprise fonctionnent sous un id local.
   const libId = profile?.id ?? LOCAL_PROFILE_ID;
   const [library, setLibrary] = useState<Library>(() => readLibrary(profile ? profile.id : LOCAL_PROFILE_ID));
   const progressRef = useRef({ key: "", ratio: -1 });
@@ -217,15 +212,12 @@ export default function App() {
   );
   const [loading, setLoading] = useState(true);
 
-  // The hero: five of the best recent films, drawn again at every visit and,
-  // for a tab left open, every five hours.
+  // Le hero : cinq des meilleurs films récents, tirés à chaque visite.
   const [heroDraw, setHeroDraw] = useState(0);
   useEffect(() => {
     const timer = window.setInterval(() => setHeroDraw((value) => value + 1), 5 * 60 * 60 * 1000);
     return () => window.clearInterval(timer);
   }, []);
-  // Drawn once the catalogue is there, not again when its second chunk lands:
-  // the banner must not swap films under the viewer's eyes.
   const [featured, setFeatured] = useState<Title[]>([]);
   const catalogRef = useRef(catalog);
   catalogRef.current = catalog;
@@ -233,74 +225,6 @@ export default function App() {
   useEffect(() => {
     if (hasCatalog) setFeatured(heroPicks(catalogRef.current, 5));
   }, [hasCatalog, heroDraw]);
-  // « Top 10 des films aujourd'hui » : les films sortis récemment, classés par
-  // note TMDB (scripts/top-rated.mjs) et limités à ce que le catalogue peut lire.
-  const topFilms = useMemo(() => (catalog.length ? ratedTop(catalog, 10) : []), [catalog]);
-  // « Top 10 des séries aujourd'hui », placed right after the new-release rows.
-  const topSeries = useMemo(() => (catalog.length ? seriesTop(catalog, 10) : []), [catalog]);
-
-  const genreOptions = useMemo(() => {
-    const counts = new Map<GenreKey, number>();
-    for (const item of catalog) for (const key of item.genres) counts.set(key, (counts.get(key) ?? 0) + 1);
-    return [
-      { value: "all", label: "Tous les genres", compact: "Genre", count: catalog.length },
-      ...GENRE_ORDER.map((key) => ({ value: key, label: GENRE_LABEL[key], count: counts.get(key) ?? 0 })),
-    ];
-  }, [catalog]);
-
-  const yearOptions = useMemo(
-    () => [
-      { value: "all", label: "Toutes les années", compact: "Année", count: catalog.length },
-      ...yearsOf(catalog).map(({ year: value, count }) => ({ value: String(value), label: String(value), count })),
-    ],
-    [catalog],
-  );
-
-  const sortOptions = useMemo(
-    () =>
-      (Object.keys(SORT_LABEL) as Sort[]).map((value) => ({
-        value,
-        label: SORT_LABEL[value],
-        // The header hides the field names on phones, so the closed button says
-        // what it sorts rather than repeating the current value alone.
-        compact: value === "default" ? "Pertinence" : SORT_LABEL[value],
-      })),
-    [],
-  );
-
-  // Only the services actually carrying something are offered: an empty
-  // platform would just add a row that always lands on "aucun résultat".
-  const platformOptions = useMemo(() => {
-    const counts = new Map<PlatformKey, number>();
-    for (const item of catalog) for (const key of item.platforms) counts.set(key, (counts.get(key) ?? 0) + 1);
-    return [
-      { value: "all", label: "Toutes les plateformes", compact: "Plateforme" },
-      ...PLATFORM_ORDER.filter((key) => (counts.get(key) ?? 0) > 0).map((key) => ({
-        value: key,
-        label: PLATFORM_LABEL[key],
-        count: counts.get(key) ?? 0,
-      })),
-    ];
-  }, [catalog]);
-
-  /** The tiles only show services and studios that carry at least one title. */
-  const studioCounts = useMemo(() => {
-    const counts = new Map<PlatformKey, number>();
-    for (const item of catalog) for (const key of item.platforms) counts.set(key, (counts.get(key) ?? 0) + 1);
-    const services = PLATFORM_ORDER.filter((key) => (counts.get(key) ?? 0) > 0).map((key) => ({
-      key: key as string,
-      label: PLATFORM_LABEL[key],
-      count: counts.get(key) ?? 0,
-    }));
-    const studios = STUDIO_ORDER.map((key) => ({
-      key: key as string,
-      label: STUDIO_LABEL[key],
-      count: studioSets ? catalog.filter((item) => studioSets[key].has(titleKey(item))).length : 0,
-    })).filter((tile) => tile.count > 0);
-    // Marvel and DC sit right after Disney+, like the reference row.
-    const at = Math.min(services.length, 3);
-    return [...services.slice(0, at), ...studios, ...services.slice(at)];
-  }, [catalog, studioSets]);
 
   useEffect(() => {
     const onHash = () => setRoute(parseHash());
@@ -308,91 +232,71 @@ export default function App() {
     return () => window.removeEventListener("hashchange", onHash);
   }, []);
 
-  // The drawer must not stay open behind a new page, a wider window or Escape.
-  useEffect(() => {
-    if (!navOpen) return;
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setNavOpen(false);
-    };
-    const wide = window.matchMedia("(min-width: 901px)");
-    const onWide = () => {
-      if (wide.matches) setNavOpen(false);
-    };
-    document.addEventListener("keydown", onKey);
-    wide.addEventListener("change", onWide);
-    return () => {
-      document.removeEventListener("keydown", onKey);
-      wide.removeEventListener("change", onWide);
-    };
-  }, [navOpen]);
-
-  useEffect(() => setNavOpen(false), [route]);
-
   useEffect(() => {
     let alive = true;
-    loadCatalog().then((items) => {
-      if (!alive) return;
-      setCatalog(items);
-      setLoading(false);
-      // The rest of the catalogue follows in a second chunk: counts, search and
-      // pagination widen once it lands, without holding up the first paint.
-      loadRestCatalog((all) => {
-        if (alive) setCatalog(all);
-      });
-      // The build is a snapshot: ask the API what it gained since, so a title
-      // added today reaches the hero and the "Nouveautés" rows by itself.
-      loadFreshAdditions().then((added) => {
-        if (alive && added.length) setCatalog((all) => mergeTitles(all, added));
+    const stop = afterSplash(() => {
+      loadCatalog().then((items) => {
+        if (!alive) return;
+        setCatalog(items);
+        setLoading(false);
+        // Le reste du catalogue arrive dans un second fichier : compteurs,
+        // recherche et pagination s'élargissent sans retarder le premier rendu.
+        loadRestCatalog((all) => {
+          if (alive) setCatalog(all);
+        });
+        // Le build est un instantané : l'API dit ce qu'elle a gagné depuis.
+        loadFreshAdditions().then((added) => {
+          if (alive && added.length) setCatalog((all) => mergeTitles(all, added));
+        });
       });
     });
     return () => {
       alive = false;
+      stop();
     };
   }, []);
 
-  useEffect(() => setVisible(PAGE_SIZE), [filter, genre, platform, studio, year, sort, query]);
+  useEffect(() => setVisible(PAGE_SIZE), [query, tab, genre, sort, platform, studio]);
 
   const wantedIds = useMemo(() => new Set(library.watchlist.map((item) => item.id)), [library.watchlist]);
 
-  /** Started but not finished, newest first — what "reprendre" means here. */
+  /** Commencés mais pas finis, du plus récent au plus ancien. */
   const resumable = useMemo(
     () => library.history.filter((item) => !item.done && (item.progress ?? 0) < 0.95).slice(0, 12),
     [library.history],
   );
 
-  const filtered = useMemo(
-    () =>
-      catalog.filter(
-        (item) =>
-          (filter === "all"
-            ? true
-            : filter === "nouveaute"
-              ? item.year >= NEW_SINCE && item.year <= CURRENT_YEAR
-              : item.category === filter) &&
-          (genre === "all" || item.genres.includes(genre)) &&
-          (platform === "all" || item.platforms.includes(platform)) &&
-          (studio === "all" || Boolean(studioSets?.[studio].has(titleKey(item)))) &&
-          (year === "all" || item.year === year),
-      ),
-    [catalog, filter, genre, platform, studio, studioSets, year],
-  );
+  const genreOptions = useMemo(() => {
+    const counts = new Map<GenreKey, number>();
+    for (const item of catalog) for (const key of item.genres) counts.set(key, (counts.get(key) ?? 0) + 1);
+    return [
+      { value: "all" as const, label: "Tous les genres", count: catalog.length },
+      ...GENRE_ORDER.map((key) => ({ value: key, label: GENRE_LABEL[key], count: counts.get(key) ?? 0 })),
+    ];
+  }, [catalog]);
+
+  const pool = useMemo(() => {
+    return catalog.filter((item) => {
+      if (!item.poster) return false;
+      if (tab === "film" && item.category !== "film") return false;
+      if (tab === "serie" && item.category !== "serie") return false;
+      if (genre !== "all" && !item.genres.includes(genre)) return false;
+      if (platform !== "all" && !item.platforms.includes(platform)) return false;
+      if (studio !== "all" && !(studioSets?.[studio].has(titleKey(item)) ?? false)) return false;
+      return true;
+    });
+  }, [catalog, genre, platform, studio, studioSets, tab]);
 
   const results = useMemo(() => {
-    const list = searchTitles(query, filtered);
-    if (sort === "default" && filter === "nouveaute") return [...list].sort((a, b) => b.year - a.year);
+    const list = searchTitles(query, pool);
     if (sort === "recent") return [...list].sort((a, b) => b.year - a.year);
     if (sort === "oldest") return [...list].sort((a, b) => a.year - b.year);
+    if (sort === "rated") {
+      return [...list].sort((a, b) => (noteOf(b) ?? 0) - (noteOf(a) ?? 0) || b.year - a.year);
+    }
     return list;
-  }, [filter, filtered, query, sort]);
+  }, [pool, query, sort]);
 
-  const searchMode =
-    query.trim().length > 0 ||
-    filter !== "all" ||
-    genre !== "all" ||
-    platform !== "all" ||
-    studio !== "all" ||
-    year !== "all" ||
-    sort !== "default";
   const numeric = /^\d+$/.test(query.trim());
   const numericHit = numeric ? findTitle(catalog, Number(query.trim())) : undefined;
 
@@ -400,106 +304,72 @@ export default function App() {
   const openSubject = manual ?? routeSubject;
   const openDone = openSubject ? library.history.find((item) => item.id === openSubject.id)?.done ?? false : false;
 
-  /**
-   * Home rows, Netflix style: what is new first, then one row per kind, then
-   * the genres worth browsing. Every row is capped at 40 posters — "Tout voir"
-   * hands the whole category over to the grid underneath.
-   */
-  const homeRows = useMemo<HomeRow[]>(() => {
-    const withPoster = posterPool(catalog);
-
-    const categoryRows: HomeRow[] = (["film", "serie", "anime"] as Category[]).map((category) => ({
-      key: category,
-      head: CATEGORY_LABEL[category],
-      icon: category === "film" ? <Film size={16} /> : category === "serie" ? <Tv size={16} /> : <Sparkles size={16} />,
-      items: withPoster.filter((item) => item.category === category).slice(0, 40),
-      total: countByCategory(catalog, category),
-      onSeeAll: () => setFilter(category),
-    }));
-
-    const genreRows: HomeRow[] = GENRE_ROWS.map((genre) => ({
-      key: genre,
-      head: GENRE_LABEL[genre],
-      items: withPoster.filter((item) => item.genres.includes(genre)).slice(0, 40),
-      onSeeAll: () => setGenre(genre),
-    })).filter((row) => row.items.length >= 8);
-
-    return [
-      {
-        key: "new-film",
-        head: "Nouveautés films",
-        icon: <Flame size={16} />,
-        items: freshTitles(withPoster.filter((item) => item.category === "film")),
-        large: true,
-        onSeeAll: () => setFilter("nouveaute"),
-      },
-      {
-        key: "new-serie",
-        head: "Nouveautés séries",
-        icon: <Flame size={16} />,
-        items: freshTitles(withPoster.filter((item) => item.category === "serie")),
-        large: true,
-        onSeeAll: () => setFilter("nouveaute"),
-      },
-      ...categoryRows,
-      ...genreRows,
-    ];
+  /** Rangées de l'accueil, toutes tirées du catalogue local / top.json. */
+  const rows = useMemo(() => {
+    if (!catalog.length) return null;
+    const movies = bestMovies(catalog, 24);
+    const series = bestSeries(catalog, 24);
+    return {
+      trending: trendingRow(catalog, 24),
+      topMovies: movies.slice(0, 10),
+      movies,
+      topSeries: series.slice(0, 10),
+      series,
+    };
   }, [catalog]);
 
   /**
-   * The same block of rows, rebuilt over whatever the filters selected: picking
-   * "Horreur" or "Histoire" used to drop straight to a flat grid, so the newest
-   * titles of that genre had no row of their own.
+   * Les huit tuiles du bandeau, toujours affichées (comme la maquette). Seul
+   * le nombre de titres change, et il ne sert qu'à l'infobulle.
    */
-  const resultRows = useMemo<HomeRow[]>(() => {
-    if (!searchMode || query.trim()) return [];
-    const pool = posterPool(results);
-    const scope = [
-      platform !== "all" ? PLATFORM_LABEL[platform] : null,
-      studio !== "all" ? STUDIO_LABEL[studio] : null,
-      genre !== "all" ? GENRE_LABEL[genre] : null,
-      year !== "all" ? String(year) : null,
-    ]
-      .filter(Boolean)
-      .join(" · ");
-    const rows: HomeRow[] = [];
-    const fresh = freshTitles(pool);
-    if (fresh.length)
-      rows.push({
-        key: "fresh",
-        head: scope ? `Nouveautés ${scope}` : "Nouveautés",
-        icon: <Flame size={16} />,
-        items: fresh,
-        large: true,
-      });
+  const brandTiles = useMemo<BrandTile[]>(() => {
+    const counts = new Map<string, number>();
+    for (const item of catalog) for (const key of item.platforms) counts.set(key, (counts.get(key) ?? 0) + 1);
+    const pixar = catalog.filter((item) => item.platforms.includes("disney") && item.genres.includes("animation")).length;
+    const wars = (sagas ?? [])
+      .filter((saga) => saga.name.toLowerCase().includes("star wars"))
+      .reduce((total, saga) => total + saga.films.length, 0);
 
-    const service = platform !== "all" ? PLATFORM_LABEL[platform] : studio !== "all" ? STUDIO_LABEL[studio] : "";
-    for (const category of ["film", "serie", "anime"] as Category[]) {
-      const items = pool.filter((item) => item.category === category).slice(0, 40);
-      if (!items.length) continue;
-      rows.push({
-        key: `res-${category}`,
-        head: service ? `${CATEGORY_LABEL[category]} ${service}` : CATEGORY_LABEL[category],
-        icon: category === "film" ? <Film size={16} /> : category === "serie" ? <Tv size={16} /> : <Sparkles size={16} />,
-        items,
-        total: pool.filter((item) => item.category === category).length,
-      });
+    return BRANDS.map((brand) => {
+      let count = 0;
+      if (brand.key === "marvel" || brand.key === "dc") {
+        count = studioSets ? catalog.filter((item) => studioSets[brand.key as StudioKey].has(titleKey(item))).length : 0;
+      } else if (brand.key === "pixar") {
+        count = pixar;
+      } else if (brand.key === "starwars") {
+        count = wars;
+      } else {
+        count = counts.get(brand.key) ?? 0;
+      }
+      return { ...brand, count };
+    });
+  }, [catalog, sagas, studioSets]);
+
+  const scope = useMemo(() => {
+    if (studio !== "all") {
+      const count = studioSets ? catalog.filter((item) => studioSets[studio].has(titleKey(item))).length : 0;
+      return `${STUDIO_LABEL[studio]} · ${count.toLocaleString("fr-FR")}`;
     }
-    return rows;
-  }, [genre, platform, query, results, searchMode, studio, year]);
+    if (platform !== "all") {
+      const count = catalog.filter((item) => item.platforms.includes(platform)).length;
+      return `${PLATFORM_LABEL[platform]} · ${count.toLocaleString("fr-FR")}`;
+    }
+    return null;
+  }, [catalog, platform, studio, studioSets]);
 
-  // After a studio tile: once the filtered rows are on the page, glide down to
-  // them, the header's height kept clear (scroll-margin on .mf-toolbar).
+  const pendingSection = useRef<string | null>(null);
   useEffect(() => {
-    if (!scrollToResults.current) return;
-    scrollToResults.current = false;
+    if (view !== "home") return;
+    const id = pendingSection.current;
+    if (!id) return;
+    pendingSection.current = null;
     const frame = requestAnimationFrame(() => {
-      document.querySelector(".mf-toolbar")?.scrollIntoView({ behavior: "smooth", block: "start" });
+      document.getElementById(id)?.scrollIntoView({ behavior: "smooth", block: "start" });
     });
     return () => cancelAnimationFrame(frame);
-  }, [platform, studio]);
+  }, [view, rows]);
 
-  function openTitle(item: Title, at?: { season: number; episode: number; progress?: number }) {
+  function openTitle(item: Title, at?: { season: number; episode: number; progress?: number; seconds?: number }) {
     setResume(at ? { id: item.id, ...at } : null);
     window.location.hash = `/t/${item.id}`;
   }
@@ -507,9 +377,7 @@ export default function App() {
   function closePlayer() {
     setManual(null);
     setResume(null);
-    // Back to the page the title was opened from (the sagas page keeps its hash).
-    const behind =
-      backPage.name === "sagas" ? `#/sagas${backPage.id ? `/${backPage.id}` : ""}` : "";
+    const behind = backPage.name === "sagas" ? `#/sagas${backPage.id ? `/${backPage.id}` : ""}` : "";
     history.pushState("", document.title, `${window.location.pathname}${window.location.search}${behind}`);
     setRoute(parseHash());
   }
@@ -541,12 +409,8 @@ export default function App() {
     setLibrary(markDone(libId, id, !current));
   }
 
-  /**
-   * Position reported by the player page (through the proxy). Values that move
-   * by less than a point are dropped: the rail would otherwise re-render and
-   * rewrite localStorage every few seconds for no visible change.
-   */
-  function handleProgress(update: { season: number; episode: number; ratio: number }) {
+  /** Position envoyée par la page du lecteur (via le proxy). */
+  function handleProgress(update: { season: number; episode: number; ratio: number; seconds?: number }) {
     const subject = openSubject;
     if (!subject) return;
     const key = `${subject.id}:${update.season}:${update.episode}`;
@@ -571,12 +435,18 @@ export default function App() {
         subject.id,
         subject.type === "series" ? { season: update.season, episode: update.episode } : {},
         update.ratio,
+        update.seconds,
       );
     });
   }
 
   function resumeFrom(entry: HistoryEntry) {
-    const at = { season: entry.season ?? 1, episode: entry.episode ?? 1, progress: entry.progress };
+    const at = {
+      season: entry.season ?? 1,
+      episode: entry.episode ?? 1,
+      progress: entry.progress,
+      seconds: entry.seconds,
+    };
     const title = findTitle(catalog, entry.id);
     if (title) {
       openTitle(title, at);
@@ -633,26 +503,36 @@ export default function App() {
   }
 
   function resetFilters() {
-    setFilter("all");
+    setTab("all");
     setGenre("all");
     setPlatform("all");
     setStudio("all");
-    setYear("all");
+    setActiveBrandKey(null);
     setSort("default");
     setQuery("");
+    setVisible(PAGE_SIZE);
   }
 
-  /**
-   * The logo means "start over": home, no filter, no search, nothing open. It
-   * used to only re-point the hash, so a search or a genre stayed stuck on the
-   * page it took you back to.
-   */
+  function openBrowse() {
+    setView("browse");
+    setNavKey("home");
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  }
+
+  /** « Tout voir » des sagas : l'explorateur, onglet Sagas (pas l'ancienne page). */
+  function openSagaBrowse() {
+    resetFilters();
+    setTab("saga");
+    openBrowse();
+  }
+
+  /** Le logo et « Accueil » repartent de zéro : accueil, sans filtre, sans recherche. */
   function goHome() {
     resetFilters();
-    setVisible(PAGE_SIZE);
     setManual(null);
     setResume(null);
-    setNavOpen(false);
+    setView("home");
+    setNavKey("home");
     if (window.location.hash) {
       history.pushState("", document.title, `${window.location.pathname}${window.location.search}`);
     }
@@ -660,216 +540,164 @@ export default function App() {
     window.scrollTo({ top: 0, behavior: "smooth" });
   }
 
+  function onNav(key: NavKey) {
+    if (key === "home") {
+      goHome();
+      return;
+    }
+    resetFilters();
+    setNavKey(key);
+    if (view === "browse") {
+      setView("home");
+      pendingSection.current = SECTION_OF[key];
+      return;
+    }
+    setView("home");
+    pendingSection.current = SECTION_OF[key];
+    // La page est déjà là : on peut défiler tout de suite.
+    const id = SECTION_OF[key];
+    requestAnimationFrame(() => document.getElementById(id)?.scrollIntoView({ behavior: "smooth", block: "start" }));
+  }
+
+  /** La recherche bascule dans l'explorateur dès le premier caractère. */
+  function onQuery(value: string) {
+    setQuery(value);
+    if (value.trim()) {
+      setView("browse");
+      setNavKey("home");
+    }
+  }
+
+  /**
+   * Une tuile du bandeau : Disney/Netflix/Canal/Apple filtrent sur la chaîne,
+   * Marvel/DC sur le studio, Pixar sur l'animation Disney, Star Wars ouvre les
+   * sagas du même nom.
+   */
+  function pickBrand(key: string) {
+    const same = activeBrandKey === key;
+    setActiveBrandKey(same ? null : key);
+    setStudio("all");
+    setPlatform("all");
+    setGenre("all");
+    setTab("all");
+    setQuery("");
+
+    if (same) {
+      openBrowse();
+      return;
+    }
+    if (key === "marvel" || key === "dc") {
+      setStudio(key as StudioKey);
+      openBrowse();
+      return;
+    }
+    if (key === "pixar") {
+      setPlatform("disney");
+      setGenre("animation");
+      setTab("film");
+      openBrowse();
+      return;
+    }
+    if (key === "starwars") {
+      openSagaBrowse();
+      setQuery("Star Wars");
+      return;
+    }
+    setPlatform(key as PlatformKey);
+    openBrowse();
+  }
+
+  const catalogCount = catalog.length.toLocaleString("fr-FR");
+
   return (
-    <div className="mf-shell">
-      <header className="mf-header">
-        <a
-          className="mf-logo"
-          href="#/"
-          aria-label="MetalFlix, retour à l'accueil"
-          onClick={(event) => {
-            event.preventDefault();
-            goHome();
+    <div className="mx-app">
+      <Navbar
+        query={query}
+        onQuery={onQuery}
+        active={navKey}
+        onNav={onNav}
+        watchlist={library.watchlist}
+        profileName={profile?.name ?? null}
+        onOpenItem={openLibraryItem}
+        onRemoveItem={(item) => toggleWatch(item)}
+        onAccount={() => {
+          window.location.hash = "/compte";
+        }}
+        onSignIn={() => setAuthOpen(true)}
+        onSearchFocus={() => {
+          setNavKey("home");
+          setView("browse");
+        }}
+      />
+
+      {page.name === "sagas" && route.name !== "title" ? (
+        <SagasPage
+          sagas={sagas}
+          failed={sagasFailed}
+          openId={page.id}
+          onOpenSaga={(id) => {
+            window.location.hash = id ? `/sagas/${id}` : "/sagas";
+            window.scrollTo({ top: 0 });
           }}
-        >
-          <Clapperboard size={18} strokeWidth={2.2} />
-          <span>
-            METAL<strong>FLIX</strong>
-          </span>
-        </a>
-
-        <div className="mf-header__search">
-          <Search size={16} aria-hidden="true" />
-          <input
-            type="search"
-            value={query}
-            onChange={(event) => setQuery(event.target.value)}
-            placeholder={
-              page.name === "sagas"
-                ? "Rechercher une saga (Fast and Furious, Star Wars…)"
-                : `Rechercher parmi ${catalog.length.toLocaleString("fr-FR")} titres…`
-            }
-            aria-label="Rechercher dans le catalogue"
-          />
-          {query ? (
-            <button type="button" className="mf-clear" onClick={() => setQuery("")} aria-label="Effacer la recherche">
-              ×
-            </button>
-          ) : null}
-        </div>
-
-        <button
-          type="button"
-          className="mf-nav__toggle"
-          aria-expanded={navOpen}
-          aria-controls="mf-nav"
-          aria-label={navOpen ? "Fermer le menu" : "Ouvrir le menu"}
-          onClick={() => setNavOpen((value) => !value)}
-        >
-          {navOpen ? <X size={18} /> : <Menu size={18} />}
-        </button>
-
-        {navOpen ? (
-          <button
-            type="button"
-            className="mf-nav__scrim"
-            aria-label="Fermer le menu"
-            tabIndex={-1}
-            onClick={() => setNavOpen(false)}
-          />
-        ) : null}
-
-        <div className="mf-nav" id="mf-nav" data-open={navOpen ? "true" : undefined}>
-        <button
-          type="button"
-          className="mf-nav__close"
-          aria-label="Fermer le menu"
-          onClick={() => setNavOpen(false)}
-        >
-          <X size={16} />
-        </button>
-        <a
-          className={`mf-header__link${page.name === "sagas" ? " is-active" : ""}`}
-          href="#/sagas"
-          onClick={() => setNavOpen(false)}
-        >
-          <LibraryIcon size={15} aria-hidden="true" /> Sagas
-        </a>
-        <div className="mf-filters" role="group" aria-label="Filtres du catalogue">
-          <Dropdown
-            label="Genre"
-            value={genre}
-            options={genreOptions}
-            onChange={(value) => {
-              setGenre(value as GenreKey | "all");
-              setNavOpen(false);
-            }}
-          />
-          <Dropdown
-            label="Année"
-            value={String(year)}
-            options={yearOptions}
-            onChange={(value) => {
-              setYear(value === "all" ? "all" : Number(value));
-              setNavOpen(false);
-            }}
-          />
-          <Dropdown
-            label="Plateforme"
-            value={platform}
-            options={platformOptions}
-            onChange={(value) => {
-              setPlatform(value as PlatformKey | "all");
-              setNavOpen(false);
-            }}
-          />
-          <Dropdown
-            label="Tri"
-            value={sort}
-            options={sortOptions}
-            onChange={(value) => {
-              setSort(value as Sort);
-              setNavOpen(false);
-            }}
-          />
-          <button
-            type="button"
-            className="mf-btn mf-btn--sm"
-            onClick={() => {
-              resetFilters();
-              setNavOpen(false);
-            }}
-          >
-            Réinitialiser
-          </button>
-        </div>
-
-        <InstallButton />
-
-        <button
-          type="button"
-          className="mf-account-btn"
-          onClick={() => {
-            setNavOpen(false);
-            if (profile) window.location.hash = "/compte";
-            else setAuthOpen(true);
+          onOpen={openTitle}
+          wantedIds={wantedIds}
+          onToggleWatch={(title) => toggleWatch(snapshotOf(title))}
+          query={query}
+        />
+      ) : route.name === "account" ? (
+        <AccountPage
+          profile={profile}
+          library={library}
+          onOpenTitle={openLibraryItem}
+          onToggleWatch={(item) => toggleWatch(item)}
+          onToggleDone={toggleDone}
+          onRemoveHistory={(id) => profile && setLibrary(removeHistory(profile.id, id))}
+          onClearHistory={() => profile && setLibrary(clearHistory(profile.id))}
+          onExport={exportLibrary}
+          onSignOut={handleSignOut}
+          onConnect={() => setAuthOpen(true)}
+        />
+      ) : view === "browse" ? (
+        <BrowseView
+          query={query}
+          tab={tab}
+          onTab={(next) => {
+            setTab(next);
+            setQuery("");
           }}
-        >
-          {profile ? (
-            <>
-              <span className="mf-account-btn__avatar">{profile.name.slice(0, 1).toUpperCase()}</span>
-              {profile.name}
-            </>
-          ) : (
-            <>
-              <LogIn size={15} /> Compte
-            </>
-          )}
-        </button>
-        </div>
-      </header>
+          genre={genre}
+          onGenre={(next) => setGenre(next)}
+          genreOptions={genreOptions}
+          sort={sort}
+          onSort={(next) => setSort(next)}
+          scope={scope}
+          onClearScope={() => {
+            setPlatform("all");
+            setStudio("all");
+          }}
+          items={results.slice(0, visible)}
+          total={results.length}
+          visible={visible}
+          onMore={() => setVisible((value) => value + PAGE_SIZE)}
+          onOpen={openTitle}
+          wantedIds={wantedIds}
+          onToggleWatch={(title) => toggleWatch(snapshotOf(title))}
+          sagas={sagas}
+          onOpenSaga={(id) => {
+            window.location.hash = `/sagas/${id}`;
+            window.scrollTo({ top: 0 });
+          }}
+          onBack={goHome}
+          loading={loading}
+        />
+      ) : (
+        <>
+          <Hero items={featured} onPlay={openTitle} onInfo={openTitle} />
 
-      <main>
-        {loading ? (
-          <section className="mf-loading" aria-live="polite">
-            <p>Chargement du catalogue…</p>
-          </section>
-        ) : page.name === "sagas" ? (
-          <SagasPage
-            sagas={sagas}
-            failed={sagasFailed}
-            openId={page.id}
-            onOpenSaga={(id) => {
-              window.location.hash = id ? `/sagas/${id}` : "/sagas";
-              window.scrollTo({ top: 0 });
-            }}
-            onOpen={openTitle}
-            wantedIds={wantedIds}
-            onToggleWatch={(title) => toggleWatch(snapshotOf(title))}
-            query={query}
-          />
-        ) : route.name === "account" ? (
-          <AccountPage
-            profile={profile}
-            library={library}
-            onOpenTitle={openLibraryItem}
-            onToggleWatch={(item) => toggleWatch(item)}
-            onToggleDone={toggleDone}
-            onRemoveHistory={(id) => profile && setLibrary(removeHistory(profile.id, id))}
-            onClearHistory={() => profile && setLibrary(clearHistory(profile.id))}
-            onExport={exportLibrary}
-            onSignOut={handleSignOut}
-            onConnect={() => setAuthOpen(true)}
-          />
-        ) : (
-          <>
-            <Hero items={featured} onPlay={openTitle} />
+          <main className="mx-main">
+            <BrandsStrip tiles={brandTiles} active={activeBrandKey} onPick={pickBrand} />
 
-            {/* Kept on the results page too: it is how you switch studio, and
-                tapping the active tile is the way back to the whole catalogue. */}
-            <StudioRail
-              counts={studioCounts}
-              active={studio !== "all" ? studio : platform}
-              onPick={(key) => {
-                const isStudio = (STUDIO_ORDER as string[]).includes(key);
-                const current = isStudio ? studio : platform;
-                const next = current === key ? "all" : key;
-                // One tile at a time: a studio clears the service and back.
-                if (isStudio) {
-                  setStudio(next as StudioKey | "all");
-                  setPlatform("all");
-                } else {
-                  setPlatform(next as PlatformKey | "all");
-                  setStudio("all");
-                }
-                // Picking a tile drops straight down to its titles.
-                if (next !== "all") scrollToResults.current = true;
-              }}
-            />
-
-            <TopRail items={topFilms} onOpen={openTitle} />
-
-            {!searchMode && resumable.length > 0 ? (
+            {resumable.length ? (
               <ResumeRail
                 items={resumable}
                 onResume={resumeFrom}
@@ -877,142 +705,155 @@ export default function App() {
               />
             ) : null}
 
-            <section className="mf-toolbar" aria-label="Filtres">
-              <div className="mf-seg" role="tablist" aria-label="Catégories">
-                {FILTERS.map((value) => (
-                  <button
-                    key={value}
-                    type="button"
-                    role="tab"
-                    aria-selected={filter === value}
-                    className={`mf-seg__btn mf-seg__btn--${value}${filter === value ? " is-active" : ""}`}
-                    onClick={() => setFilter(value)}
-                  >
-                    {FILTER_LABEL[value]}
-                  </button>
-                ))}
-              </div>
+            {rows ? (
+              <>
+                <Rail
+                  id="section-trending"
+                  head="Tendances du moment"
+                  subtitle="Les titres les plus populaires"
+                  icon={<TrendingUp size={16} />}
+                  items={rows.trending}
+                  onOpen={openTitle}
+                  wantedIds={wantedIds}
+                  onToggleWatch={(title) => toggleWatch(snapshotOf(title))}
+                />
 
-              <p className="mf-count">
-                {results.length.toLocaleString("fr-FR")} titre{results.length > 1 ? "s" : ""}
-              </p>
-            </section>
+                <TopRail
+                  id="section-top10-series"
+                  head="Top 10 séries"
+                  subtitle="Les séries à voir en ce moment"
+                  items={rows.topSeries}
+                  onOpen={openTitle}
+                />
 
-            {numeric && !numericHit ? (
-              <section className="mf-section">
+                <Showcase
+                  id="section-series"
+                  head="Meilleures séries du moment"
+                  kicker="Sélection de la rédaction"
+                  badge="Série en vedette"
+                  featured={rows.series[0]}
+                  items={rows.series}
+                  series
+                  onOpen={openTitle}
+                  wantedIds={wantedIds}
+                  onToggleWatch={(title) => toggleWatch(snapshotOf(title))}
+                  onSeeAll={() => {
+                    setTab("serie");
+                    openBrowse();
+                  }}
+                />
+
+                <TopRail
+                  id="section-top10-movies"
+                  head="Top 10 films"
+                  subtitle={`Les mieux notés · ${CURRENT_YEAR}`}
+                  items={rows.topMovies}
+                  onOpen={openTitle}
+                />
+
+                <Showcase
+                  id="section-movies"
+                  head="Meilleurs films"
+                  kicker="Les notes les plus hautes"
+                  badge="Film en vedette"
+                  featured={rows.movies[0]}
+                  items={rows.movies}
+                  onOpen={openTitle}
+                  wantedIds={wantedIds}
+                  onToggleWatch={(title) => toggleWatch(snapshotOf(title))}
+                  onSeeAll={() => {
+                    setTab("film");
+                    openBrowse();
+                  }}
+                />
+
+                <SagaRail
+                  id="section-sagas"
+                  sagas={sagas ?? []}
+                  onOpenSaga={(id) => {
+                    window.location.hash = `/sagas/${id}`;
+                    window.scrollTo({ top: 0 });
+                  }}
+                  onSeeAll={openSagaBrowse}
+                />
+              </>
+            ) : (
+              <>
+                <Rail
+                  head="Tendances du moment"
+                  icon={<TrendingUp size={16} />}
+                  items={[]}
+                  loading
+                  onOpen={openTitle}
+                  wantedIds={wantedIds}
+                  onToggleWatch={() => undefined}
+                />
+                <Rail
+                  head="Films"
+                  icon={<Film size={16} />}
+                  items={[]}
+                  loading
+                  onOpen={openTitle}
+                  wantedIds={wantedIds}
+                  onToggleWatch={() => undefined}
+                />
+                <Rail
+                  head="Séries"
+                  icon={<Tv size={16} />}
+                  items={[]}
+                  loading
+                  onOpen={openTitle}
+                  wantedIds={wantedIds}
+                  onToggleWatch={() => undefined}
+                />
+              </>
+            )}
+
+            {query && results.length === 0 && numeric && !numericHit ? (
+              <section className="mx-section">
                 <DirectLookup id={Number(query.trim())} onPlay={(subject) => setManual(subject)} />
               </section>
             ) : null}
 
-            {results.length === 0 && !numeric ? (
-              <section className="mf-section">
-                <div className="mf-panel mf-empty">
-                  <h3>Aucun titre ne correspond</h3>
-                  <p>Essayez un autre mot-clé, un autre genre, ou collez un identifiant de titre pour ouvrir le lecteur.</p>
+            <footer className="mx-footer">
+              <div className="mx-footer__thanks">
+                <h2>
+                  <Sparkles size={16} /> Merci aux bêta-testeurs
+                </h2>
+                <p>
+                  Les tout premiers à avoir essayé MetalFlix, à signaler les bugs et à aider à les régler — une bonne
+                  partie de ce qui marche aujourd&apos;hui vient de leurs retours.
+                </p>
+                <ul>
+                  <li>Hyska</li>
+                  <li>Volrod</li>
+                  <li>Hansoleil</li>
+                  <li>Laura</li>
+                </ul>
+              </div>
+              <div className="mx-footer__cols">
+                <p>
+                  <Flame size={14} /> {catalogCount} films, séries et animes jouables directement dans le lecteur — pas
+                  d&apos;inscription, pas de clé à fournir.
+                </p>
+                <p>
+                  Le compte, l&apos;historique et la liste restent dans ce navigateur : rien n&apos;est envoyé ailleurs.
+                </p>
+                <div className="mx-footer__actions">
+                  <InstallButton />
+                  <button
+                    type="button"
+                    className="mx-row__more"
+                    onClick={() => window.dispatchEvent(new Event("metalflix:update-open"))}
+                  >
+                    Nouveautés du site
+                  </button>
                 </div>
-              </section>
-            ) : null}
-
-            {searchMode ? (
-              results.length > 0 && (
-                <>
-                  {resultRows.map((row) => (
-                    <Rail
-                      key={row.key}
-                      head={row.head}
-                      icon={row.icon}
-                      total={row.total}
-                      items={row.items}
-                      large={row.large}
-                      onOpen={openTitle}
-                      wantedIds={wantedIds}
-                      onToggleWatch={(title) => toggleWatch(snapshotOf(title))}
-                    />
-                  ))}
-                  <section className="mf-section" aria-label="Résultats">
-                    <div className="mf-section__head">
-                      <h2>{query.trim() ? "Résultats" : FILTER_LABEL[filter]}</h2>
-                      <span>{results.length}</span>
-                    </div>
-                    <div className="mf-grid">
-                      {results.slice(0, visible).map((item) => (
-                        <PosterCard
-                          key={item.id}
-                          item={item}
-                          onOpen={openTitle}
-                          wanted={wantedIds.has(item.id)}
-                          onToggleWatch={(title) => toggleWatch(snapshotOf(title))}
-                        />
-                      ))}
-                    </div>
-                    {visible < results.length ? (
-                      <div className="mf-loadmore">
-                        <button
-                          type="button"
-                          className="mf-btn"
-                          onClick={() => setVisible((value) => value + PAGE_SIZE * 2)}
-                        >
-                          Charger {Math.min(PAGE_SIZE * 2, results.length - visible)} titres de plus
-                        </button>
-                      </div>
-                    ) : null}
-                  </section>
-                </>
-              )
-            ) : (
-              homeRows.map((row) => (
-                <Fragment key={row.key}>
-                  <Rail
-                    head={row.head}
-                    icon={row.icon}
-                    total={row.total}
-                    items={row.items}
-                    large={row.large}
-                    onSeeAll={row.onSeeAll}
-                    onOpen={openTitle}
-                    wantedIds={wantedIds}
-                    onToggleWatch={(title) => toggleWatch(snapshotOf(title))}
-                  />
-                  {/* Right under the new releases, the way the reference lays it out. */}
-                  {row.key === "new-serie" ? (
-                    <TopRail items={topSeries} onOpen={openTitle} title="Top 10 des séries aujourd'hui" series />
-                  ) : null}
-                </Fragment>
-              ))
-            )}
-          </>
-        )}
-
-        <footer className="mf-footer">
-          <div className="mf-thanks">
-            <h2>Merci aux bêta-testeurs</h2>
-            <p>
-              Les tout premiers à avoir essayé MetalFlix, à signaler les bugs et à aider à les régler — une bonne
-              partie de ce qui marche aujourd'hui vient de leurs retours.
-            </p>
-            <ul className="mf-thanks__list">
-              <li>Hyska</li>
-              <li>Volrod</li>
-              <li>Hansoleil</li>
-              <li>Laura</li>
-            </ul>
-          </div>
-          <p>
-            {catalog.length.toLocaleString("fr-FR")} films, séries et animes jouables directement dans le lecteur — pas
-            d'inscription, pas de clé à fournir.
-          </p>
-          <p>
-            Le compte, l'historique et la liste restent dans ce navigateur : rien n'est envoyé ailleurs.
-          </p>
-          <button
-            type="button"
-            className="mf-footer__news"
-            onClick={() => window.dispatchEvent(new Event("metalflix:update-open"))}
-          >
-            Nouveautés du site
-          </button>
-        </footer>
-      </main>
+              </div>
+            </footer>
+          </main>
+        </>
+      )}
 
       {openSubject ? (
         <PlayerModal

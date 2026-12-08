@@ -3,6 +3,7 @@ import ReactDOM from "react-dom/client";
 import "argentui/styles.css";
 import "./styles.css";
 import "./theme-clean.css";
+import "./skin.css";
 import App from "./App";
 
 ReactDOM.createRoot(document.getElementById("root")!).render(

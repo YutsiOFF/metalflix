@@ -48,6 +48,16 @@ import { loadDetails, type TitleDetails } from "../lib/details";
 import Dropdown from "./Dropdown";
 import { loadBackdrops } from "../lib/artwork";
 import { GENRE_LABEL, type Category, type GenreKey } from "../lib/catalog";
+import { findVfTitle, loadVfIndex, type VfTitle } from "../lib/vfstream";
+import { loadSupports, resolveFilm, type Resolution } from "../lib/metalflix2";
+import {
+  readServerChoice,
+  saveServerChoice,
+  SERVERS,
+  nextServer,
+  providerOf,
+  type ServerId,
+} from "../lib/servers";
 
 export interface PlaySubject {
   id: number;
@@ -74,13 +84,13 @@ interface PlayerModalProps {
    * the position they had reached (a 0–1 ratio, resolved against the duration
    * when the stream reports it).
    */
-  initial?: { season: number; episode: number; progress?: number };
+  initial?: { season: number; episode: number; progress?: number; seconds?: number };
   wanted?: boolean;
   done?: boolean;
   onToggleWatch?: (subject: PlaySubject) => void;
   onToggleDone?: () => void;
   onWatched?: (subject: PlaySubject, season: number, episode: number) => void;
-  onProgress?: (update: { season: number; episode: number; ratio: number }) => void;
+  onProgress?: (update: { season: number; episode: number; ratio: number; seconds?: number }) => void;
 }
 
 const PLAYABLE: MoviezLang[] = ["vf", "vo", "vostfr", "multi"];
@@ -154,6 +164,70 @@ export default function PlayerModal({
   const [checkTick, setCheckTick] = useState(0);
   // Signed HLS URL for the title being played; null while it is being fetched.
   const [source, setSource] = useState<MoviezStream | null>(null);
+  /** Deuxième source : les embeds VFStream, montés dans notre propre cadre. */
+  /**
+   * Serveur de lecture retenu : notre lecteur, VFStream, ou MetalFlix-2. Il est
+   * repris de la dernière lecture de ce titre, pour qu'une reprise reparte sur
+   * le même serveur et pas sur celui par défaut.
+   */
+  const [server, setServer] = useState<ServerId>(
+    () => readServerChoice({ id: subject.id, type: subject.type, anime: subject.anime }) ?? "moviez",
+  );
+  const [vf, setVf] = useState<{ state: "idle" | "loading" | "ready" | "empty" | "error"; title: VfTitle | null }>({
+    state: "idle",
+    title: null,
+  });
+  /** Hébergeur retenu parmi ceux que VFStream propose pour ce film. */
+  const [vfServer, setVfServer] = useState(0);
+  /** Incrémenté par « Réessayer » : relance la lecture de la base sans attendre. */
+  const [vfTry, setVfTry] = useState(0);
+  /**
+   * MetalFlix-2 : l'URL de lecture n'est pas prévisible, elle est résolue à la
+   * demande (fiche → iframe → redirection du moteur).
+   */
+  const [mf2, setMf2] = useState<{ state: "idle" | "loading" | "ready" | "failed"; result: Resolution | null }>({
+    state: "idle",
+    result: null,
+  });
+  /** Le film est-il seulement dans la base Zagziv ? (index monté à la demande) */
+  const [mf2Support, setMf2Support] = useState(false);
+  /** Relance explicite : re-résout en ignorant le cache. */
+  const [mf2Force, setMf2Force] = useState(0);
+  /** Une seule bascule automatique par film, pour ne jamais boucler. */
+  const mf2Fallback = useRef("");
+  /** Une seule re-résolution après un échec de cadre. */
+  const mf2Reloads = useRef(0);
+  /** Message discret quand un serveur a échoué et qu'on est passé au suivant. */
+  const [notice, setNotice] = useState("");
+  /** La playlist MetalFlix-2 n'a pas pu être lue : l'iframe du moteur reprend. */
+  const [mf2Fail, setMf2Fail] = useState(false);
+
+  /**
+   * Ce que le `<video>` joue. MetalFlix-2 publie une playlist HLS : quand
+   * l'hébergeur du fichier n'autorise pas notre origine à la lire, elle passe
+   * par le relais (playlist et segments réécrits, CORS ouvert, référent
+   * d'intégration transmis). C'est ce qui rend la reprise de position possible :
+   * le film tourne dans notre lecteur, pas dans un cadre étranger.
+   */
+  const mf2Stream = useMemo<MoviezStream | null>(() => {
+    const result = server === "metalflix2" && !mf2Fail ? mf2.result : null;
+    if (!result?.stream_url) return null;
+    const direct = result.stream_url;
+    const hls =
+      !result.stream_cors && PLAYER_PROXY
+        ? `${PLAYER_PROXY}/as/hls?u=${encodeURIComponent(direct)}&r=${encodeURIComponent(
+            `${result.embed_origin || `https://${result.host}`}/`,
+          )}`
+        : direct;
+    return { hls, duration: null };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [server, mf2, mf2Fail]);
+
+  /** Le flux actif : celui de Moviez, ou celui résolu pour MetalFlix-2. */
+  const stream = useMemo(
+    () => (server === "metalflix2" ? mf2Stream : source),
+    [server, mf2Stream, source],
+  );
   const [sourceFail, setSourceFail] = useState(false);
   // True when the failure is not an outage: the source holds no file (yet).
   const [noStream, setNoStream] = useState(false);
@@ -198,6 +272,9 @@ export default function PlayerModal({
 
   // Keep the callback in a ref: App re-creates it on each render, and a new
   // dependency would re-record the same watch in a loop.
+  /** Le serveur courant, lu par les effets du lecteur (sans les relancer). */
+  const serverRef = useRef(server);
+  serverRef.current = server;
   const watchedRef = useRef(onWatched);
   watchedRef.current = onWatched;
   // `subject` is a fresh object on every App render, so recording keyed off it
@@ -234,7 +311,115 @@ export default function PlayerModal({
   useEffect(() => {
     reviveTries.current = 0;
     reviveAt.current = null;
-  }, [subject.id, season, episode, lang]);
+  }, [subject.id, season, episode, lang, server]);
+
+  /**
+   * La base VFStream (20 Mo) n'est lue que si le spectateur demande ce serveur,
+   * une seule fois par visite, avec un état d'attente lisible.
+   *
+   * `vf` n'est volontairement pas une dépendance : l'état passe à « loading »
+   * dans cet effet, ce qui relancerait le nettoyage et jetterait la réponse (le
+   * lecteur resterait sur « Connexion… »). `vfTry` sert de relance explicite.
+   */
+  useEffect(() => {
+    if (server !== "vfstream") return;
+    let alive = true;
+    setVf({ state: "loading", title: null });
+    loadVfIndex()
+      .then((index) => {
+        if (!alive) return;
+        const found = findVfTitle(index, subject.title);
+        setVf(found ? { state: "ready", title: found } : { state: "empty", title: null });
+        setVfServer(0);
+      })
+      .catch(() => {
+        if (alive) setVf({ state: "error", title: null });
+      });
+    return () => {
+      alive = false;
+    };
+  }, [server, subject.id, vfTry]);
+
+  // La page film ne propose MetalFlix-2 que si Zagziv tient le film : l'index
+  // des titres est monté ici, une fois, sans peser sur l'accueil.
+  useEffect(() => {
+    setNotice("");
+    if (subject.type !== "movie" || isSama) {
+      setMf2Support(false);
+      return;
+    }
+    let alive = true;
+    void loadSupports({ id: subject.id, title: subject.title, year: subject.year, poster: subject.poster })
+      .then((found) => {
+        if (alive) setMf2Support(found);
+      })
+      .catch(() => {
+        if (alive) setMf2Support(false);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [subject.id, subject.type, isSama]);
+
+  /**
+   * Le serveur retenu est noté par titre : rouvrir un film (ou le reprendre
+   * depuis le rail « En cours ») repart sur le même, et la position enregistrée
+   * est relue par ce serveur-là.
+   */
+  useEffect(() => {
+    saveServerChoice({ id: subject.id, type: subject.type, anime: subject.anime }, server);
+  }, [server, subject.id, subject.type, subject.anime]);
+
+  /**
+   * MetalFlix-2 est un résolveur : chaque lecture refait le chemin fiche →
+   * lecteur (le hash est volatil, 30 min au plus). Un échec ne laisse jamais la
+   * page muette : on bascule automatiquement sur le serveur suivant.
+   */
+  useEffect(() => {
+    if (server !== "metalflix2") return;
+    let alive = true;
+    const film = { id: subject.id, title: subject.title, year: subject.year, poster: subject.poster };
+    setMf2({ state: "loading", result: null });
+    setMf2Fail(false);
+    void resolveFilm(film, { force: mf2Force > 0 })
+      .then((result) => {
+        if (!alive) return;
+        if (result.status === "ok") {
+          // Le flux joué (direct ou par le relais) est dérivé de ce résultat au
+          // rendu suivant : aucun état intermédiaire à synchroniser ici.
+          setMf2({ state: "ready", result });
+          setSourceFail(false);
+          setNoStream(false);
+          return;
+        }
+        setMf2({ state: "failed", result });
+        const key = `${subject.id}:${mf2Force}`;
+        if (mf2Fallback.current === key) return;
+        mf2Fallback.current = key;
+        const next = nextServer("metalflix2", { ...film, type: subject.type, anime: subject.anime });
+        setNotice(
+          `MetalFlix-2 : ${result.detail || "flux indisponible"} — bascule sur ${providerOf(next).label()}.`,
+        );
+        setServer(next);
+      })
+      .catch(() => {
+        if (alive) setMf2({ state: "failed", result: null });
+      });
+    return () => {
+      alive = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [server, subject.id, mf2Force]);
+
+  // Changer de serveur coupe la lecture Moviez : le flux ne continue pas à
+  // charger derrière le cadre VFStream.
+  useEffect(() => {
+    if (server === "moviez") return;
+    videoRef.current?.pause();
+    setSource(null);
+    setSourceFail(false);
+    setNoStream(false);
+  }, [server]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -331,13 +516,16 @@ export default function PlayerModal({
     };
   }, [isSama, subject.id, subject.title, subject.type]);
 
+  // Une lecture VFStream compte aussi, même quand Moviez ne sert pas le titre.
+  const playing =
+    server === "vfstream" ? vf.state === "ready" : server === "metalflix2" ? mf2.state === "ready" : status === "ready";
   useEffect(() => {
-    if (status !== "ready" || stage !== "play") return;
+    if (!playing || stage !== "play") return;
     const signature = `${subject.id}:${season}:${episode}`;
     if (recordedRef.current === signature) return;
     recordedRef.current = signature;
     watchedRef.current?.(subject, season, episode);
-  }, [status, stage, season, episode, subject.id]);
+  }, [playing, stage, season, episode, subject.id]);
 
   /**
    * Playback resolution: one relay call per playback, then the video streams
@@ -349,7 +537,7 @@ export default function PlayerModal({
    * audio exists at all. One honest version beats a menu that lies.
    */
   useEffect(() => {
-    if (isSama || stage !== "play" || status !== "ready") return;
+    if (isSama || server !== "moviez" || stage !== "play" || status !== "ready") return;
     const controller = new AbortController();
     const target = {
       id: subject.id,
@@ -400,15 +588,15 @@ export default function PlayerModal({
         setSourceFail(true);
       });
     return () => controller.abort();
-  }, [isAnime, isSama, stage, status, subject.id, subject.type, lang, season, episode, checkTick]);
+  }, [isAnime, isSama, server, stage, status, subject.id, subject.type, lang, season, episode, checkTick]);
 
   // The Cast SDK downloads and initializes while the film loads, so clicking
   // the Cast button opens Chrome's device list straight away. Doing it on the
   // click instead spends the user gesture Chrome requires, and nothing appears.
   useEffect(() => {
-    if (ios || isSama || !source) return;
+    if (ios || isSama || !stream) return;
     void prepareCast();
-  }, [ios, isSama, source]);
+  }, [ios, isSama, stream]);
 
   // The picture's real height, for the quality button ("720p").
   useEffect(() => {
@@ -422,7 +610,7 @@ export default function PlayerModal({
       video.removeEventListener("loadedmetadata", read);
       video.removeEventListener("resize", read);
     };
-  }, [source]);
+  }, [stream]);
 
   const [qualityOpen, setQualityOpen] = useState(false);
   const pickLevel = (index: number) => {
@@ -446,10 +634,10 @@ export default function PlayerModal({
    * without our Referer, which the host answers with a refusal or its promo
    * reel; the Worker asks with Moviez's headers and adds open CORS.
    */
-  const castUrl = source
+  const castUrl = stream
     ? PLAYER_PROXY
-      ? `${PLAYER_PROXY}/hls?u=${encodeURIComponent(source.hls)}`
-      : source.hls
+      ? `${PLAYER_PROXY}/hls?u=${encodeURIComponent(stream.hls)}`
+      : stream.hls
     : "";
 
   // AirPlay (Safari): when the picture leaves for an Apple TV, swap the element
@@ -483,7 +671,7 @@ export default function PlayerModal({
    *  video element, so the player and its controls are ours on every platform. */
   useEffect(() => {
     const video = videoRef.current;
-    if (!video || !source) return;
+    if (!video || !stream) return;
     let alive = true;
     let stop = () => {};
     // One revive per URL: a second error means the new URL is broken too.
@@ -491,11 +679,24 @@ export default function PlayerModal({
     const reviveOnce = () => {
       if (dead) return;
       dead = true;
+      // MetalFlix-2 : la playlist ne se régénère pas comme celle de Moviez ; si
+      // elle ne passe pas, l'iframe du moteur reprend la main.
+      if (serverRef.current === "metalflix2") {
+        setMf2Fail(true);
+        return;
+      }
       revive();
     };
 
-    if (video.canPlayType("application/vnd.apple.mpegurl")) {
-      video.src = source.hls;
+    // Safari (et iOS) lisent le HLS eux-mêmes ; Chromium annonce parfois le
+    // contraire, et un `<video>` natif y échoue juste après avoir fait une
+    // requête Range inutile : le reste du monde passe par hls.js.
+    const nativeHls =
+      (ios || /^((?!chrome|android).)*safari/i.test(navigator.userAgent)) &&
+      video.canPlayType("application/vnd.apple.mpegurl");
+
+    if (nativeHls) {
+      video.src = stream.hls;
       video.play().catch(() => setBlocked(true));
       // Safari's own HLS stack reports an expired signature as a media error.
       video.addEventListener("error", reviveOnce);
@@ -525,7 +726,7 @@ export default function PlayerModal({
           fetchSetup: (context: { url: string }, init: RequestInit) =>
             new Request(context.url, { ...init, cache: "no-store", referrerPolicy: "no-referrer" }),
         });
-        hls.loadSource(source.hls);
+        hls.loadSource(stream.hls);
         hls.attachMedia(video);
         hls.on(Hls.Events.MANIFEST_PARSED, () => video.play().catch(() => setBlocked(true)));
         hls.on(Hls.Events.ERROR, (_event, data) => {
@@ -546,6 +747,11 @@ export default function PlayerModal({
           }
           if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
             hls.recoverMediaError();
+            return;
+          }
+          if (serverRef.current === "metalflix2") {
+            // La playlist ne se lit pas : l'iframe du moteur reprend la main.
+            setMf2Fail(true);
             return;
           }
           setSourceFail(true);
@@ -570,15 +776,24 @@ export default function PlayerModal({
       alive = false;
       stop();
     };
-  }, [source]);
+  }, [stream]);
 
-  // Resume where the viewer had stopped. The rail only stores a 0–1 ratio, so
-  // the position is resolved once the stream announces its duration — the time
-  // is unknown before that, and seeking early would be dropped.
+  /** Seconde de reprise : la position enregistrée, sinon le ratio. */
+  const resumeSeconds = useMemo(() => {
+    if (initial?.seconds && initial.seconds > 5) return initial.seconds;
+    const ratio = initial?.progress ?? 0;
+    return ratio > 0.01 && ratio < 0.95 ? null : 0;
+  }, [initial?.seconds, initial?.progress]);
+
+  // Resume where the viewer had stopped. La seconde enregistrée est préférée au
+  // ratio : un flux HLS annonce sa durée par étapes, et un ratio calculé pendant
+  // l'estimation envoyait la reprise trop loin.
   useEffect(() => {
     const video = videoRef.current;
     const ratio = initial?.progress ?? 0;
-    if (!video || !source || ratio <= 0.01 || ratio >= 0.95) return;
+    const saved = initial?.seconds && initial.seconds > 5 ? initial.seconds : null;
+    const resumable = saved !== null ? saved > 5 : ratio > 0.01 && ratio < 0.95;
+    if (!video || !stream || !resumable) return;
     pendingSeek.current = true;
     caughtUp.current = false;
     resumeTarget.current = null;
@@ -586,7 +801,10 @@ export default function PlayerModal({
     const seek = () => {
       if (applied || !Number.isFinite(video.duration) || video.duration <= 0) return;
       applied = true;
-      const target = Math.max(0, Math.min(video.duration - 5, ratio * video.duration));
+      const target = Math.max(
+        0,
+        Math.min(video.duration - 5, saved !== null ? saved : ratio * video.duration),
+      );
       resumeTarget.current = target;
       video.currentTime = target;
       // Still pending: the seek only counts once the media actually gets there.
@@ -595,14 +813,14 @@ export default function PlayerModal({
     const events = ["loadedmetadata", "durationchange", "canplay"];
     events.forEach((type) => video.addEventListener(type, seek));
     return () => events.forEach((type) => video.removeEventListener(type, seek));
-  }, [source, initial?.progress]);
+  }, [stream, initial?.progress, initial?.seconds]);
 
   // Back to the same second after a regeneration: the new playlist is a
   // different file pointer, so playback would otherwise restart at 0:00.
   useEffect(() => {
     const video = videoRef.current;
     const target = reviveAt.current;
-    if (!video || !source || target === null) return;
+    if (!video || !stream || target === null) return;
     reviveAt.current = null;
     pendingSeek.current = true;
     let applied = false;
@@ -626,25 +844,27 @@ export default function PlayerModal({
       video.removeEventListener("seeked", done);
       window.clearTimeout(guard);
     };
-  }, [source]);
+  }, [stream]);
 
   // Position now comes from our own video element, which is what fills the
   // "Reprendre votre visionnage" rail.
   useEffect(() => {
     const video = videoRef.current;
-    if (!video || !source) return;
+    if (!video || !stream) return;
     let last = 0;
     // Read from the props, not from the seek effect's refs: a first timeupdate
     // can arrive before that effect has run, and a 0.16 s reading overwrote a
     // real position.
-    const wanted = (initial?.progress ?? 0) > 0.01 && (initial?.progress ?? 0) < 0.95;
+    const wanted = resumeSeconds !== null && resumeSeconds !== 0;
     const onTime = () => {
       if (!caughtUp.current && wanted) {
         let target = resumeTarget.current;
         if (target === null && Number.isFinite(video.duration) && video.duration > 0) {
           // The seek effect missed the element (it mounted a tick later): the
           // jump is applied here, where the duration is finally known.
-          target = Math.max(0, Math.min(video.duration - 5, (initial?.progress ?? 0) * video.duration));
+          const from = resumeSeconds ?? 0;
+          const ratio = initial?.progress ?? 0;
+          target = Math.max(0, Math.min(video.duration - 5, from > 5 ? from : ratio * video.duration));
           resumeTarget.current = target;
           video.currentTime = target;
           return;
@@ -663,17 +883,17 @@ export default function PlayerModal({
       // "Reprendre". The last 6 % stays "en cours" until the credits roll.
       const reached = Math.min(1, Math.max(0, video.currentTime / video.duration));
       const ratio = video.ended ? 1 : Math.min(0.94, reached);
-      progressRef.current?.({ season, episode, ratio });
+      progressRef.current?.({ season, episode, ratio, seconds: video.currentTime });
     };
     video.addEventListener("timeupdate", onTime);
     return () => video.removeEventListener("timeupdate", onTime);
-  }, [source, season, episode, initial?.progress]);
+  }, [stream, season, episode, initial?.progress, initial?.seconds, resumeSeconds]);
 
   // The control bar reads the element, it never owns the truth: play, pause,
   // seeking inside the browser's own menus and AirPlay all show up here.
   useEffect(() => {
     const video = videoRef.current;
-    if (!video || !source) return;
+    if (!video || !stream) return;
     const sync = () =>
       setPlay({
         playing: !video.paused && !video.ended,
@@ -695,7 +915,7 @@ export default function PlayerModal({
       ["waiting", "seeking"].forEach((type) => video.removeEventListener(type, stall));
       ["playing", "canplay", "seeked"].forEach((type) => video.removeEventListener(type, sync));
     };
-  }, [source]);
+  }, [stream]);
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -738,7 +958,7 @@ export default function PlayerModal({
       video.removeEventListener("webkitbeginfullscreen", enter);
       video.removeEventListener("webkitendfullscreen", leave);
     };
-  }, [source]);
+  }, [stream]);
 
   // iPhone Safari exposes no element fullscreen at all (`fullscreenEnabled` is
   // false there), yet the <video> can still go fullscreen through WebKit. Keying
@@ -865,7 +1085,7 @@ export default function PlayerModal({
       webkitShowPlaybackTargetPicker?: () => void;
       remote?: { prompt?: () => Promise<void> };
     }) | null;
-    if (!video || !source) return;
+    if (!video || !stream) return;
 
     // Already on a TV: the same button stops it and the film carries on here.
     if (castDevice) {
@@ -1115,6 +1335,9 @@ export default function PlayerModal({
       })
     : playerUrl({ id: subject.id, type: subject.type, lang, season, episode });
 
+  /** L'embed VFStream retenu, monté dans notre cadre (jamais leur page). */
+  const vfSrc = server === "vfstream" && vf.state === "ready" ? vf.title?.servers[vfServer]?.url ?? "" : "";
+
   const kind = subject.category === "anime" ? "Anime" : subject.type === "series" ? "Série" : "Film";
   const trailer = details?.trailer ?? "";
   // No trailer playing behind the sheet any more (YouTube slipped its ads in
@@ -1178,10 +1401,9 @@ export default function PlayerModal({
               type="button"
               className="mf-btn mf-btn--primary mf-detail__play"
               onClick={() => setStage("play")}
-              disabled={status === "unavailable"}
             >
               <Play size={19} strokeWidth={2.4} />
-              {status === "unavailable" ? "Indisponible" : initial ? "Reprendre" : "Lecture"}
+              {initial ? "Reprendre" : "Lecture"}
             </button>
             {trailerSrc ? (
               <button type="button" className="mf-btn mf-detail__ghost" onClick={() => setTrailerOpen(true)}>
@@ -1334,7 +1556,14 @@ export default function PlayerModal({
         <div className="mf-play__id">
           <p className="mf-play__eyebrow">
             {kind}
-            {subject.year ? ` · ${subject.year}` : ""} · {isSama ? "Anime-Sama" : "Moviez"}
+            {subject.year ? ` · ${subject.year}` : ""} ·{" "}
+            {isSama
+              ? "Anime-Sama"
+              : server === "vfstream"
+                ? "VFStream"
+                : server === "metalflix2"
+                  ? "MetalFlix-2"
+                  : "Moviez"}
           </p>
           <h2 className="mf-play__title">{subject.title}</h2>
           <p className="mf-play__now">
@@ -1402,19 +1631,29 @@ export default function PlayerModal({
             <p>Vérification de la disponibilité…</p>
           </div>
         )}
-        {status === "unavailable" && (
+        {server === "moviez" && status === "unavailable" && (
           <div className="mf-player__state">
             <h3>Titre indisponible</h3>
-            <p>Moviez ne sert pas encore ce titre. Essayez un autre film ou une autre langue.</p>
+            <p>Moviez ne sert pas encore ce titre. Le deuxième serveur le propose peut-être.</p>
+            {subject.type === "movie" ? (
+              <button type="button" className="mf-btn" onClick={() => setServer("vfstream")}>
+                Essayer VFStream
+              </button>
+            ) : null}
           </div>
         )}
-        {status === "error" && (
+        {server === "moviez" && status === "error" && (
           <div className="mf-player__state">
             <h3>Lecteur injoignable</h3>
             <p>Le lecteur n'a pas répondu. Réessayez dans un instant.</p>
+            {subject.type === "movie" ? (
+              <button type="button" className="mf-btn" onClick={() => setServer("vfstream")}>
+                Essayer VFStream
+              </button>
+            ) : null}
           </div>
         )}
-        {status === "ready" && reachable !== false && !isSama && !source && !sourceFail ? (
+        {server === "moviez" && status === "ready" && reachable !== false && !isSama && !source && !sourceFail ? (
           <div className="mf-player__state">
             <div className="mf-loader" aria-hidden="true" />
             <p>{reviving ? "Reconnexion au flux…" : "Préparation du flux…"}</p>
@@ -1422,7 +1661,7 @@ export default function PlayerModal({
         ) : null}
         {/* Played here, on our own page: the signed playlist and its segments
             come straight from Moviez's CDN, which allows our origin. */}
-        {source && !sourceFail ? (
+        {stream && !sourceFail ? (
           <video
             ref={videoRef}
             className="mf-player__video"
@@ -1439,7 +1678,7 @@ export default function PlayerModal({
         ) : null}
         {/* Our own bar, in the site's colours: the native chrome is the one
             thing that made the player look like somebody else's. */}
-        {source && !sourceFail ? (
+        {stream && !sourceFail ? (
           <div className={`mf-skin${awake || !play.playing ? "" : " is-idle"}`}>
             {play.stalled ? <div className="mf-skin__spin" aria-hidden="true" /> : null}
             <div className="mf-skin__bar">
@@ -1681,7 +1920,7 @@ export default function PlayerModal({
             </button>
           </div>
         ) : null}
-        {blocked && source && !sourceFail ? (
+        {blocked && stream && !sourceFail ? (
           <button
             type="button"
             className="mf-player__launch"
@@ -1709,7 +1948,99 @@ export default function PlayerModal({
             referrerPolicy="no-referrer"
           />
         ) : null}
-        {status === "ready" && reachable !== false && sourceFail && !isSama ? (
+        {/* VFStream : l'embed de l'hébergeur retenu, monté dans NOTRE cadre —
+            leur page VF-PLAYER (barre latérale, loader, clé TMDB) ne charge
+            jamais. C'est notre lecteur, avec notre en-tête et nos réglages.
+            Le référent est celui que la page VFStream envoie elle-même : le
+            site est en no-referrer, ce qui laisserait l'embed sans origine. */}
+        {server === "vfstream" && vf.state === "loading" ? (
+          <div className="mf-player__state">
+            <div className="mf-loader" aria-hidden="true" />
+            <p>Connexion à VFStream…</p>
+          </div>
+        ) : null}
+        {server === "vfstream" && vf.state === "empty" ? (
+          <div className="mf-player__state">
+            <h3>VFStream ne propose pas ce film</h3>
+            <p>Cette source n&apos;a pas encore ce titre. Le lecteur MetalFlix reste disponible.</p>
+            <button type="button" className="mf-btn" onClick={() => setServer("moviez")}>
+              Revenir à MetalFlix
+            </button>
+          </div>
+        ) : null}
+        {server === "vfstream" && vf.state === "error" ? (
+          <div className="mf-player__state">
+            <h3>VFStream injoignable</h3>
+            <p>La base des hébergeurs n&apos;a pas répondu. Réessaie dans un moment.</p>
+            <button type="button" className="mf-btn" onClick={() => setVfTry((value) => value + 1)}>
+              Réessayer
+            </button>
+            <button type="button" className="mf-btn" onClick={() => setServer("moviez")}>
+              Revenir à MetalFlix
+            </button>
+          </div>
+        ) : null}
+        {server === "vfstream" && vfSrc ? (
+          <iframe
+            key={vfSrc}
+            ref={frameRef}
+            className="mf-player__frame"
+            src={vfSrc}
+            title={`Lecteur VFStream — ${subject.title}`}
+            allow="autoplay; fullscreen; encrypted-media; picture-in-picture"
+            allowFullScreen
+            referrerPolicy="strict-origin-when-cross-origin"
+          />
+        ) : null}
+        {/* MetalFlix-2 : l'URL n'existe pas d'avance, elle est résolue pour ce
+            film ; le cadre reste le nôtre, et le référent est l'origine. */}
+        {server === "metalflix2" && mf2.state === "loading" ? (
+          <div className="mf-player__state">
+            <div className="mf-loader" aria-hidden="true" />
+            <p>Résolution du flux MetalFlix-2…</p>
+          </div>
+        ) : null}
+        {server === "metalflix2" && mf2.state === "failed" ? (
+          <div className="mf-player__state">
+            <h3>MetalFlix-2 n&apos;a pas de flux</h3>
+            <p>{mf2.result?.detail || "La source n'a pas répondu."}</p>
+            <button
+              type="button"
+              className="mf-btn"
+              onClick={() => {
+                mf2Reloads.current = 0;
+                setMf2Force((value) => value + 1);
+              }}
+            >
+              Réessayer
+            </button>
+            <button type="button" className="mf-btn" onClick={() => setServer("moviez")}>
+              Revenir à MetalFlix
+            </button>
+          </div>
+        ) : null}
+        {server === "metalflix2" && mf2.state === "ready" && mf2.result && !stream ? (
+          <iframe
+            key={mf2.result.embed_url}
+            ref={frameRef}
+            className="mf-player__frame"
+            src={mf2.result.embed_url}
+            title={`Lecteur MetalFlix-2 — ${subject.title}`}
+            allow="autoplay; fullscreen; encrypted-media; picture-in-picture"
+            allowFullScreen
+            referrerPolicy="origin"
+            onError={() => {
+              // Hash expiré : une re-résolution, puis la bascule automatique.
+              if (mf2Reloads.current >= 1) {
+                setMf2({ state: "failed", result: mf2.result });
+                return;
+              }
+              mf2Reloads.current += 1;
+              setMf2Force((value) => value + 1);
+            }}
+          />
+        ) : null}
+        {server === "moviez" && status === "ready" && reachable !== false && sourceFail && !isSama ? (
           <div className="mf-player__state">
             <h3>{noStream ? "Aucun fichier pour ce titre" : "Source indisponible"}</h3>
             <p>
@@ -1731,6 +2062,11 @@ export default function PlayerModal({
                 Réessayer
               </button>
             )}
+            {subject.type === "movie" ? (
+              <button type="button" className="mf-btn" onClick={() => setServer("vfstream")}>
+                Essayer VFStream
+              </button>
+            ) : null}
           </div>
         ) : null}
         {status === "ready" && reachable === false ? (
@@ -1774,14 +2110,51 @@ export default function PlayerModal({
             />
           </div>
         )}
-        <div className="mf-play__pick">
-          <Dropdown
-            label="Langue"
-            value={lang}
-            options={languageOptions}
-            onChange={(value) => setLang(value as MoviezLang)}
-          />
-        </div>
+        {server === "moviez" ? (
+          <div className="mf-play__pick">
+            <Dropdown
+              label="Langue"
+              value={lang}
+              options={languageOptions}
+              onChange={(value) => setLang(value as MoviezLang)}
+            />
+          </div>
+        ) : null}
+
+        {/* Les serveurs viennent du registre : ordre, libellés exacts et feature
+            flag au même endroit. MetalFlix-2 n'apparaît que si Zagziv le tient. */}
+        {subject.type === "movie" && !isSama ? (
+          <div className="mf-play__pick">
+            <Dropdown
+              label="Serveur"
+              value={server}
+              options={SERVERS.filter(
+                (provider) =>
+                  provider.enabled() &&
+                  provider.supports({ ...subject, type: subject.type }) &&
+                  (provider.id() !== "metalflix2" || mf2Support || server === "metalflix2"),
+              ).map((provider) => ({ value: provider.id(), label: provider.label() }))}
+              onChange={(value) => {
+                setNotice("");
+                setServer(value as ServerId);
+              }}
+            />
+          </div>
+        ) : null}
+        {server === "vfstream" && vf.state === "ready" && vf.title ? (
+          <div className="mf-play__pick">
+            <Dropdown
+              label="Hébergeur"
+              value={String(vfServer)}
+              options={vf.title.servers.map((entry, index) => ({
+                value: String(index),
+                label: `${entry.name}${entry.premium ? " · sans pub" : ""}`,
+                compact: entry.name,
+              }))}
+              onChange={(value) => setVfServer(Number(value))}
+            />
+          </div>
+        ) : null}
 
         {subject.type === "series" && nextEpisode ? (
           <button type="button" className="mf-btn mf-play__next" onClick={goNext}>
@@ -1790,14 +2163,33 @@ export default function PlayerModal({
         ) : null}
 
         <p className="mf-play__hint">
-          {isSama ? "Flux Anime-Sama" : "Lecteur MetalFlix"}
+          {isSama
+            ? "Flux Anime-Sama"
+            : server === "vfstream"
+              ? "Serveur VFStream"
+              : server === "metalflix2"
+                ? "Serveur MetalFlix-2"
+                : "Lecteur MetalFlix"}
           <span className="mf-dot" />
-          {status === "loading"
-            ? "Connexion…"
-            : status === "ready" && reachable !== false
+          {server === "vfstream"
+            ? vf.state === "ready"
               ? "Lecture prête"
-              : "Indisponible"}
+              : vf.state === "loading"
+                ? "Connexion…"
+                : "Indisponible"
+            : server === "metalflix2"
+              ? mf2.state === "ready"
+                ? `Lecture prête · ${mf2.result?.host ?? ""}`.trim()
+                : mf2.state === "loading"
+                  ? "Résolution…"
+                  : "Indisponible"
+              : status === "loading"
+                ? "Connexion…"
+                : status === "ready" && reachable !== false
+                  ? "Lecture prête"
+                  : "Indisponible"}
         </p>
+        {notice ? <p className="mf-play__note">{notice}</p> : null}
       </footer>
     </div>
   );

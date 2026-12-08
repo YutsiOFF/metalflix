@@ -21,6 +21,13 @@ export interface HistoryEntry extends LibraryItem {
   episode?: number;
   /** 0–1, reported by the player page itself (see `recordProgress`). */
   progress?: number;
+  /**
+   * Position absolue en secondes. Le ratio suffit quand la durée est connue du
+   * premier coup, mais un flux HLS l'annonce par étapes (3 300 s puis 8 888 s) :
+   * un ratio calculé pendant l'estimation enverrait la reprise une heure trop
+   * loin. La seconde enregistrée, elle, ne bouge pas.
+   */
+  seconds?: number;
   /** Explicitly marked as watched to the end, or playback left past ~95 %. */
   done?: boolean;
 }
@@ -109,6 +116,7 @@ export function recordProgress(
   id: number,
   position: { season?: number; episode?: number },
   progress: number,
+  seconds?: number,
 ): Library {
   const library = readLibrary(profileId);
   const index = library.history.findIndex((item) => item.id === id);
@@ -124,13 +132,17 @@ export function recordProgress(
   // is "never left": a real position must survive it. Changing episode is the
   // one case where a fresh start is real.
   if (!moved && ratio < 0.03 && (current.progress ?? 0) > 0.05) return library;
-  if (current.progress === ratio && current.season === season && current.episode === episode) return library;
+  const at = Number.isFinite(seconds) ? Math.max(0, Math.round(seconds as number)) : current.seconds;
+  if (current.progress === ratio && current.seconds === at && current.season === season && current.episode === episode) {
+    return library;
+  }
 
   const history = [...library.history];
   history[index] = {
     ...current,
     ...(season && episode ? { season, episode } : {}),
     progress: ratio,
+    ...(at === undefined ? {} : { seconds: at }),
   };
   return write(profileId, { ...library, history });
 }

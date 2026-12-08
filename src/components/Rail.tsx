@@ -1,157 +1,132 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { ChevronLeft, ChevronRight } from "lucide-react";
 import type { Title } from "../lib/catalog";
 import PosterCard from "./PosterCard";
+import { useRowScroll } from "./useRowScroll";
 
 interface RailProps {
+  id?: string;
   head: string;
+  subtitle?: string;
   icon?: ReactNode;
-  total?: number;
   items: Title[];
-  /** Nouveautés rows carry the big posters; every other row stays compact. */
-  large?: boolean;
+  loading?: boolean;
+  /** Dans une vitrine, la rangée n'affiche pas son propre titre. */
+  bare?: boolean;
   onOpen: (item: Title) => void;
   wantedIds: Set<number>;
   onToggleWatch: (item: Title) => void;
   onSeeAll?: () => void;
+  /** Vitrine : prévient de l'affiche survolée pour changer le fond. */
+  onHoverItem?: (item: Title | null) => void;
+  /** Pause l'apparition au scroll (les vitrines gèrent leur propre fond). */
+  reveal?: boolean;
 }
 
+const SKELETONS = 7;
+
 /**
- * One horizontal row of posters, the way a streaming catalogue reads: a screen
- * of titles off to the right, an arrow that slides exactly one screen at a
- * time, and the native scrollbar kept as the fallback for a trackpad.
+ * Une rangée d'affiches : titre + action, flèches de défilement, squelettes de
+ * chargement et apparition au scroll (IntersectionObserver).
  */
-export default function Rail({ head, icon, total, items, large = false, onOpen, wantedIds, onToggleWatch, onSeeAll }: RailProps) {
-  const trackRef = useRef<HTMLDivElement>(null);
-  /** The arrow glide in flight, if any (see page()). */
-  const glide = useRef<{ frame: number; target: number } | null>(null);
-  const frame = useRef(0);
-  const [edges, setEdges] = useState({ prev: false, next: false });
-
-  /** Reads the track and flips the arrow flags; state only changes when they do. */
-  function updateEdges() {
-    const el = trackRef.current;
-    if (!el) return;
-    const next = {
-      prev: el.scrollLeft > 8,
-      next: el.scrollLeft + el.clientWidth < el.scrollWidth - 8,
-    };
-    setEdges((prev) => (prev.prev === next.prev && prev.next === next.next ? prev : next));
-  }
-
-  /** Scroll events fire far faster than a frame: one update per frame is enough. */
-  function onScroll() {
-    if (frame.current) return;
-    frame.current = requestAnimationFrame(() => {
-      frame.current = 0;
-      updateEdges();
-    });
-  }
+export default function Rail({
+  id,
+  head,
+  subtitle,
+  icon,
+  items,
+  loading = false,
+  bare = false,
+  onOpen,
+  wantedIds,
+  onToggleWatch,
+  onSeeAll,
+  onHoverItem,
+  reveal = true,
+}: RailProps) {
+  const { ref, edges, page, onScroll } = useRowScroll<HTMLDivElement>();
+  const sectionRef = useRef<HTMLElement>(null);
+  const [seen, setSeen] = useState(!reveal);
 
   useEffect(() => {
-    updateEdges();
-    const el = trackRef.current;
+    if (!reveal || seen) return;
+    const el = sectionRef.current;
     if (!el) return;
-    // ResizeObserver is missing on older TV browsers: fall back to window resize.
-    if (typeof ResizeObserver === "undefined") {
-      window.addEventListener("resize", updateEdges);
-      return () => window.removeEventListener("resize", updateEdges);
+    if (typeof IntersectionObserver === "undefined") {
+      setSeen(true);
+      return;
     }
-    const observer = new ResizeObserver(updateEdges);
+    const observer = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          if (entry.isIntersecting) {
+            setSeen(true);
+            observer.disconnect();
+          }
+        }
+      },
+      { rootMargin: "0px 0px -8% 0px", threshold: 0.04 },
+    );
     observer.observe(el);
-    return () => {
-      observer.disconnect();
-      if (frame.current) cancelAnimationFrame(frame.current);
-      frame.current = 0;
-    };
-  }, [items]);
+    return () => observer.disconnect();
+  }, [reveal, seen]);
 
-  const cards = useMemo(
-    () =>
-      items.map((item) => (
-        <PosterCard
-          key={item.id}
-          item={item}
-          onOpen={onOpen}
-          wanted={wantedIds.has(item.id)}
-          onToggleWatch={onToggleWatch}
-        />
-      )),
-    [items, onOpen, onToggleWatch, wantedIds],
-  );
-
-  if (!items.length) return null;
-
-  /**
-   * One screen to the side, as a glide. The browser's own smooth scroll could
-   * be starved by poster decoding and then jumped; this drives scrollLeft
-   * frame by frame with an ease-out, and a second click mid-glide simply
-   * extends the target instead of restarting from a jolt.
-   */
-  function page(direction: -1 | 1) {
-    const el = trackRef.current;
-    if (!el) return;
-    const max = el.scrollWidth - el.clientWidth;
-    const base = glide.current ? glide.current.target : el.scrollLeft;
-    const target = Math.max(0, Math.min(max, base + direction * el.clientWidth * 0.82));
-    if (glide.current) cancelAnimationFrame(glide.current.frame);
-
-    const from = el.scrollLeft;
-    const distance = target - from;
-    const duration = 520;
-    const started = performance.now();
-    const ease = (t: number) => 1 - Math.pow(1 - t, 3);
-    const step = (now: number) => {
-      const t = Math.min(1, (now - started) / duration);
-      el.scrollLeft = from + distance * ease(t);
-      if (t < 1) {
-        glide.current = { frame: requestAnimationFrame(step), target };
-      } else {
-        glide.current = null;
-        updateEdges();
-      }
-    };
-    glide.current = { frame: requestAnimationFrame(step), target };
-  }
+  if (!loading && !items.length) return null;
 
   return (
-    <section className="mf-row" aria-label={head}>
-      <div className="mf-row__head">
-        <h2>
-          {icon}
-          {head}
-          {typeof total === "number" ? <small>{total.toLocaleString("fr-FR")}</small> : null}
-        </h2>
-        {onSeeAll ? (
-          <button type="button" className="mf-more" onClick={onSeeAll}>
-            Tout voir →
-          </button>
-        ) : null}
-      </div>
+    <section id={id} ref={sectionRef} className={`mx-row${seen ? " is-in" : ""}`} aria-label={head}>
+      {!bare ? (
+        <div className="mx-row__head">
+          <div className="mx-row__titlegroup">
+            <h2 className="mx-row__title">
+              {icon ? <span className="mx-row__icon">{icon}</span> : null}
+              {head}
+            </h2>
+            {subtitle ? <span className="mx-row__sub">{subtitle}</span> : null}
+          </div>
+          {onSeeAll ? (
+            <button type="button" className="mx-row__more" onClick={onSeeAll}>
+              Tout voir
+              <ChevronRight size={14} strokeWidth={2.6} />
+            </button>
+          ) : null}
+        </div>
+      ) : null}
 
-      <div className="mf-row__frame">
+      <div className="mx-row__frame">
         <button
           type="button"
-          className="mf-row__arrow mf-row__arrow--prev"
+          className="mx-row__arrow mx-row__arrow--prev"
           hidden={!edges.prev}
           onClick={() => page(-1)}
           aria-label={`Faire défiler ${head} vers la gauche`}
         >
-          <ChevronLeft size={22} strokeWidth={2.4} />
+          <ChevronLeft size={26} strokeWidth={2.4} />
         </button>
 
-        <div className={`mf-rail mf-row__track${large ? " mf-row__track--large" : ""}`} ref={trackRef} onScroll={onScroll}>
-          {cards}
+        <div className="mx-row__track" ref={ref} onScroll={onScroll}>
+          {loading
+            ? Array.from({ length: SKELETONS }, (_, index) => <span className="mx-skeleton" key={index} />)
+            : items.map((item) => (
+                <PosterCard
+                  key={item.id}
+                  item={item}
+                  onOpen={onOpen}
+                  wanted={wantedIds.has(item.id)}
+                  onToggleWatch={onToggleWatch}
+                  onHover={onHoverItem}
+                />
+              ))}
         </div>
 
         <button
           type="button"
-          className="mf-row__arrow mf-row__arrow--next"
+          className="mx-row__arrow mx-row__arrow--next"
           hidden={!edges.next}
           onClick={() => page(1)}
           aria-label={`Faire défiler ${head} vers la droite`}
         >
-          <ChevronRight size={22} strokeWidth={2.4} />
+          <ChevronRight size={26} strokeWidth={2.4} />
         </button>
       </div>
     </section>

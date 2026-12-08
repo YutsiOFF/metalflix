@@ -1,195 +1,113 @@
-import { useEffect, useRef, useState } from "react";
 import { ChevronLeft, ChevronRight } from "lucide-react";
-import { loadBackdrops } from "../lib/artwork";
-import { topNote, type Title } from "../lib/catalog";
+import type { Title } from "../lib/catalog";
+import { kindLabel } from "../selectors";
+import { useReveal } from "./useReveal";
+import { useRowScroll } from "./useRowScroll";
+import { useTilt } from "./useTilt";
 
 interface TopRailProps {
-  /** Ten films, already ordered: the row reads them as a ranking. */
+  id?: string;
+  head: string;
+  subtitle?: string;
   items: Title[];
+  loading?: boolean;
   onOpen: (item: Title) => void;
-  /** Section heading; the films shelf is the default. */
-  title?: string;
-  /** Series stills are looked up in their own id space. */
-  series?: boolean;
+  onSeeAll?: () => void;
 }
 
-/**
- * « Top 10 des films aujourd'hui », right under the studio tiles.
- *
- * Wide stills rather than posters, because the rank behind each card only
- * exists to frame a 16:9 image. The stills come from the same backdrop lookup
- * the hero uses (a portrait poster cropped into a banner cuts faces in half);
- * a title without one falls back to its poster.
- *
- * Inside the card sits the original title, the way a film's own logo art does
- * on the service this row imitates; the French title is the caption below.
- * The section itself is washed with the first film's still, so the row opens on
- * a colour instead of a flat page.
- */
-/**
- * TMDB serves every width from the same path. The cards ask for 780 (they are
- * ~430px wide, so that covers a retina screen) and the section background for
- * 1280: the band spans the whole page, and a small file stretched across it is
- * exactly what reads as pixelated.
- */
-function sized(url: string, width: "w1280" | "w780"): string {
-  // Posters arrive as /w500/ and backdrops as /original/, so both are rewritten.
-  return url.replace(/\/t\/p\/(?:original|w\d+)\//, `/t/p/${width}/`);
+interface Top10ItemProps {
+  item: Title;
+  position: number;
+  onOpen: (item: Title) => void;
 }
 
-export default function TopRail({ items, onOpen, title = "Top 10 des films aujourd'hui", series = false }: TopRailProps) {
-  const [stills, setStills] = useState<Record<string, string>>({});
-  const trackRef = useRef<HTMLOListElement>(null);
-  const glide = useRef<{ frame: number; target: number } | null>(null);
-  const [edges, setEdges] = useState({ prev: false, next: false });
-
-  /** Shows an arrow only while there is something to scroll to on that side. */
-  function updateEdges() {
-    const el = trackRef.current;
-    if (!el) return;
-    const next = {
-      prev: el.scrollLeft > 8,
-      next: el.scrollLeft + el.clientWidth < el.scrollWidth - 8,
-    };
-    setEdges((prev) => (prev.prev === next.prev && prev.next === next.next ? prev : next));
-  }
-
-  useEffect(() => {
-    updateEdges();
-    const el = trackRef.current;
-    if (!el || typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(updateEdges);
-    observer.observe(el);
-    return () => observer.disconnect();
-  }, [items]);
-
-  // Same frame-by-frame glide as Rail: smooth even while stills decode.
-  function page(direction: -1 | 1) {
-    const el = trackRef.current;
-    if (!el) return;
-    const max = el.scrollWidth - el.clientWidth;
-    const base = glide.current ? glide.current.target : el.scrollLeft;
-    const target = Math.max(0, Math.min(max, base + direction * el.clientWidth * 0.8));
-    if (glide.current) cancelAnimationFrame(glide.current.frame);
-    const from = el.scrollLeft;
-    const distance = target - from;
-    const started = performance.now();
-    const step = (now: number) => {
-      const t = Math.min(1, (now - started) / 560);
-      el.scrollLeft = from + distance * (1 - Math.pow(1 - t, 3));
-      if (t < 1) glide.current = { frame: requestAnimationFrame(step), target };
-      else {
-        glide.current = null;
-        updateEdges();
-      }
-    };
-    glide.current = { frame: requestAnimationFrame(step), target };
-  }
-
-  useEffect(() => {
-    if (!items.length) return;
-    let alive = true;
-    const merge = (map: Record<string, string>) =>
-      setStills((known) => ({ ...known, ...map }));
-
-    // The first film's backdrop is asked for on its own: it is the section's
-    // background, and waiting for all ten left the band empty for a moment.
-    loadBackdrops([items[0].id], series).then((map) => {
-      if (alive) merge(map);
-    });
-    loadBackdrops(items.map((item) => item.id), series).then((map) => {
-      if (alive) merge(map);
-    });
-    return () => {
-      alive = false;
-    };
-  }, [items, series]);
-
-  if (!items.length) return null;
-
-  // Only a real backdrop goes behind the row. A portrait poster stretched over
-  // a full-width band is what made the section look pixelated.
-  const wash = stills[String(items[0].id)] || "";
+/** Une place du classement : le chiffre géant, l'affiche, et l'inclinaison 3D. */
+function Top10Item({ item, position, onOpen }: Top10ItemProps) {
+  const ref = useTilt<HTMLLIElement>(3.8, 1.04, 8);
 
   return (
-    <section className={`mf-top${series ? " mf-top--series" : ""}`} aria-label={title}>
-      {wash ? (
-        <div
-          className="mf-top__wash"
-          style={{ backgroundImage: `url(${sized(wash, "w1280")})` }}
-          aria-hidden="true"
-        />
-      ) : null}
+    <li className="mx-top10__item" ref={ref}>
+      <span className="mx-top10__num" aria-hidden="true">
+        {position + 1}
+      </span>
+      <button
+        type="button"
+        className="mx-top10__card"
+        onClick={() => onOpen(item)}
+        aria-label={`Ouvrir ${item.title}${item.year ? ` (${item.year})` : ""}`}
+      >
+        {item.poster ? (
+          <img src={item.poster} alt={`Affiche de ${item.title}`} loading="lazy" decoding="async" />
+        ) : (
+          <span className="mx-card__empty" aria-hidden="true" />
+        )}
+        <span className="mx-card__glare" aria-hidden="true" />
+        <span className="mx-card__overlay">
+          <strong className="mx-card__title">{item.title}</strong>
+          <small className="mx-card__meta">
+            {kindLabel(item)}
+            {item.year ? ` · ${item.year}` : ""}
+          </small>
+        </span>
+      </button>
+    </li>
+  );
+}
 
-      <div className="mf-top__head">
-        <h2>{title}</h2>
-        <span>Une sélection qui tourne chaque jour</span>
+/**
+ * « Top 10 » : les chiffres géants derrière chaque affiche, dans une rangée
+ * qui défile. Le classement vient du catalogue local (top.json pour les films,
+ * lib/catalog pour les séries), jamais d'un appel TMDB depuis la page.
+ */
+export default function TopRail({ id, head, subtitle, items, loading = false, onOpen, onSeeAll }: TopRailProps) {
+  const { ref, edges, page, onScroll } = useRowScroll<HTMLOListElement>();
+  const { ref: sectionRef, seen } = useReveal<HTMLElement>();
+
+  if (!loading && !items.length) return null;
+
+  return (
+    <section id={id} ref={sectionRef} className={`mx-row mx-row--top10${seen ? " is-in" : ""}`} aria-label={head}>
+      <div className="mx-row__head">
+        <div className="mx-row__titlegroup">
+          <h2 className="mx-row__title">{head}</h2>
+          {subtitle ? <span className="mx-row__sub">{subtitle}</span> : null}
+        </div>
+        {onSeeAll ? (
+          <button type="button" className="mx-row__more" onClick={onSeeAll}>
+            Tout voir
+            <ChevronRight size={14} strokeWidth={2.6} />
+          </button>
+        ) : null}
       </div>
 
-      <div className="mf-top__frame">
-      <button
-        type="button"
-        className="mf-top__arrow mf-top__arrow--prev"
-        hidden={!edges.prev}
-        onClick={() => page(-1)}
-        aria-label={`Faire défiler ${title} vers la gauche`}
-      >
-        <ChevronLeft size={22} strokeWidth={2.4} />
-      </button>
+      <div className="mx-row__frame">
+        <button
+          type="button"
+          className="mx-row__arrow mx-row__arrow--prev"
+          hidden={!edges.prev}
+          onClick={() => page(-1)}
+          aria-label={`Faire défiler ${head} vers la gauche`}
+        >
+          <ChevronLeft size={26} strokeWidth={2.4} />
+        </button>
 
-      <ol className="mf-top__track" ref={trackRef} onScroll={updateEdges}>
-        {items.map((item, index) => {
-          const still = stills[String(item.id)] || item.poster || "";
-          const note = topNote(item.id);
-          return (
-            <li className="mf-top__item" key={item.id}>
-              <span className="mf-top__rank" aria-hidden="true">
-                {index + 1}
-              </span>
+        <ol className="mx-top10" ref={ref} onScroll={onScroll}>
+          {loading
+            ? Array.from({ length: 6 }, (_, index) => <li className="mx-skeleton mx-skeleton--top10" key={index} />)
+            : items.map((item, position) => (
+                <Top10Item key={item.id} item={item} position={position} onOpen={onOpen} />
+              ))}
+        </ol>
 
-              <div className="mf-top__body">
-                <button
-                  type="button"
-                  className="mf-top__card"
-                  onClick={() => onOpen(item)}
-                  aria-label={`Lire ${item.title}${item.year ? ` (${item.year})` : ""}`}
-                >
-                  {still ? (
-                    <img
-                      src={sized(still, "w780")}
-                      alt=""
-                      loading={index < 3 ? "eager" : "lazy"}
-                      decoding="async"
-                    />
-                  ) : (
-                    <span className="mf-top__empty" aria-hidden="true" />
-                  )}
-                  <span className="mf-top__veil" aria-hidden="true" />
-                  <strong className="mf-top__title">{item.alt || item.title}</strong>
-                </button>
-
-                <p className="mf-top__meta">
-                  <span>{item.title}</span>
-                  {note != null ? (
-                    <small className="mf-top__note">{note.toFixed(1).replace(".", ",")}</small>
-                  ) : null}
-                  {item.year ? <small>{item.year}</small> : null}
-                </p>
-              </div>
-            </li>
-          );
-        })}
-      </ol>
-
-      <button
-        type="button"
-        className="mf-top__arrow mf-top__arrow--next"
-        hidden={!edges.next}
-        onClick={() => page(1)}
-        aria-label={`Faire défiler ${title} vers la droite`}
-      >
-        <ChevronRight size={22} strokeWidth={2.4} />
-      </button>
+        <button
+          type="button"
+          className="mx-row__arrow mx-row__arrow--next"
+          hidden={!edges.next}
+          onClick={() => page(1)}
+          aria-label={`Faire défiler ${head} vers la droite`}
+        >
+          <ChevronRight size={26} strokeWidth={2.4} />
+        </button>
       </div>
     </section>
   );
