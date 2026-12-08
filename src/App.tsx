@@ -20,6 +20,7 @@ import { buildSagas, loadSagaSources, type SagaSource } from "./lib/sagas";
 import SagasPage from "./components/SagasPage";
 import { STUDIO_LABEL, loadStudios, titleKey, type StudioKey, type StudioSets } from "./lib/studios";
 import { loadTurc, turcRank } from "./lib/turc";
+import { isTv, setAppBack } from "./lib/tv";
 import { currentProfileId, listProfiles, signOut, type Profile } from "./lib/accounts";
 import {
   clearHistory,
@@ -561,6 +562,20 @@ export default function App() {
     setRoute({ name: "home" });
     window.scrollTo({ top: 0, behavior: "smooth" });
   }
+
+  // Télécommande : « Retour » sort de l'explorateur, des sagas ou du compte
+  // vers l'accueil avant de quitter l'appli (voir lib/tv).
+  useEffect(() => {
+    if (!isTv()) return;
+    setAppBack(() => {
+      if (view === "browse" || route.name === "sagas" || route.name === "account") {
+        goHome();
+        return true;
+      }
+      return false;
+    });
+    return () => setAppBack(null);
+  });
 
   function onNav(key: NavKey) {
     if (key === "home") {

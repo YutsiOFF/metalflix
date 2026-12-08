@@ -15,6 +15,12 @@ if not exist node_modules (
   call npm install || (echo [ERREUR] npm install a echoue. & pause & exit /b 1)
 )
 
+rem Recette GitHub qui fabrique l'appli TV (MetalFlix-TV.apk) : mise en place la premiere fois.
+if not exist ".github\workflows\tv-apk.yml" (
+  mkdir ".github\workflows" 2>nul
+  copy /y "tv-app\tv-apk.yml" ".github\workflows\tv-apk.yml" >nul && echo -- Recette de l'appli TV ajoutee.
+)
+
 echo -- Mise a jour de la liste des films et series turcs (TMDB)...
 call node scripts/turc.mjs
 
@@ -25,7 +31,7 @@ echo.
 echo -- Envoi des sources sur la branche main...
 git add -A
 git diff --cached --quiet && (echo    Aucune modification a commiter.) || (
-  git commit -m "Nouveau style : style Senpai-Stream (Montserrat, fondus, top 10)" || (echo [ERREUR] Commit impossible. & pause & exit /b 1)
+  git commit -m "Mise a jour MetalFlix" || (echo [ERREUR] Commit impossible. & pause & exit /b 1)
 )
 git push origin main || (echo [ERREUR] git push a echoue. Verifie ta connexion GitHub. & pause & exit /b 1)
 

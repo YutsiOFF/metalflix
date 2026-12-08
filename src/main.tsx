@@ -5,6 +5,10 @@ import "./styles.css";
 import "./theme-clean.css";
 import "./skin.css";
 import App from "./App";
+import { initTv } from "./lib/tv";
+
+// Télé (appli MetalFlix TV, navigateur de télé ou ?tv=1) : mode télécommande.
+initTv();
 
 ReactDOM.createRoot(document.getElementById("root")!).render(
   <React.StrictMode>

@@ -50,6 +50,7 @@ import { loadBackdrops } from "../lib/artwork";
 import { GENRE_LABEL, type Category, type GenreKey } from "../lib/catalog";
 import { findVfTitle, loadVfIndex, type VfTitle } from "../lib/vfstream";
 import { loadSupports, resolveFilm, type Resolution } from "../lib/metalflix2";
+import { isTv } from "../lib/tv";
 import {
   readServerChoice,
   saveServerChoice,
@@ -1049,6 +1050,64 @@ export default function PlayerModal({
     video.currentTime = Math.max(0, Math.min(end, video.currentTime + delta));
     wake();
   };
+
+  /**
+   * Télécommande (mode TV seulement) : OK = pause/lecture, gauche/droite =
+   * ±10 s, haut/bas = affiche la barre et sélectionne ses boutons, touches
+   * média de la télécommande. Dès qu'un bouton de la barre a le focus, les
+   * flèches redeviennent de la navigation entre boutons.
+   */
+  useEffect(() => {
+    if (!isTv() || stage !== "play" || !stream || sourceFail) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.defaultPrevented) return;
+      const active = document.activeElement as HTMLElement | null;
+      const inBar = Boolean(active?.closest(".mf-skin__bar, .mf-menu, .mf-quality, .mf-castmenu"));
+      const key = event.key;
+      const handled = () => {
+        event.preventDefault();
+        event.stopPropagation();
+      };
+      if (key === "MediaPlayPause" || key === "MediaPlay" || key === "MediaPause") {
+        handled();
+        togglePlay();
+        return;
+      }
+      if (key === "MediaFastForward" || key === "MediaTrackNext") {
+        handled();
+        skip(30);
+        return;
+      }
+      if (key === "MediaRewind" || key === "MediaTrackPrevious") {
+        handled();
+        skip(-30);
+        return;
+      }
+      wake();
+      if (inBar) return;
+      if (key === "ArrowLeft" || key === "ArrowRight") {
+        handled();
+        skip(key === "ArrowLeft" ? -10 : 10);
+      } else if (key === "ArrowUp" || key === "ArrowDown") {
+        handled();
+        document.querySelector<HTMLElement>(".mf-skin__btn--play")?.focus({ preventScroll: true });
+      } else if (key === "Enter" || key === " ") {
+        if (active && active !== document.body && active.tagName !== "VIDEO" && !active.closest(".mf-player__video"))
+          return;
+        handled();
+        togglePlay();
+      }
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  });
+
+  // Barre endormie : on rend les flèches à l'avance / au retour rapide.
+  useEffect(() => {
+    if (!isTv() || awake) return;
+    const active = document.activeElement as HTMLElement | null;
+    if (active?.closest(".mf-skin")) active.blur();
+  }, [awake]);
 
   const toggleMute = () => {
     const video = videoRef.current;

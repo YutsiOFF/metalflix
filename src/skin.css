@@ -2419,3 +2419,26 @@ body {
 
 /* Carrousel : le glissement horizontal au doigt va au carrousel, le défilement vertical reste natif. */
 .mx-hero { touch-action: pan-y; }
+
+/* ================= MODE TÉLÉCOMMANDE (appli TV, ?tv=1) — voir lib/tv.ts ================= */
+html.is-tv { cursor: none; }
+html.is-tv :focus { outline: none; }
+html.is-tv :focus-visible,
+html.is-tv:not(.is-tv-mouse) :focus {
+  outline: 4px solid #fff !important;
+  outline-offset: 4px;
+  border-radius: 10px;
+  box-shadow: 0 0 0 8px rgba(229, 9, 20, 0.55) !important;
+  position: relative;
+  z-index: 3;
+}
+html.is-tv .mx-card:focus,
+html.is-tv .mx-saga-card:focus {
+  transform: scale(1.08) !important;
+  transition: transform 160ms ease-out;
+}
+html.is-tv.is-tv-mouse { cursor: auto; }
+html.is-tv.is-tv-mouse :focus { outline: none !important; box-shadow: none !important; }
+/* Pas de survol à la télécommande : les flèches des rangées ne servent à rien. */
+html.is-tv:not(.is-tv-mouse) .mx-row__arrow,
+html.is-tv:not(.is-tv-mouse) .mf-top__arrow { display: none !important; }

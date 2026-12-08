@@ -1,0 +1,46 @@
+plugins {
+    id "com.android.application"
+}
+
+android {
+    namespace "fr.metalflix.tv"
+    compileSdk 34
+
+    defaultConfig {
+        applicationId "fr.metalflix.tv"
+        // Android 5 : couvre les vieux décodeurs (Freebox Mini 4K, Bbox Miami).
+        minSdk 21
+        targetSdk 34
+        // GitHub Actions fournit un numéro qui monte à chaque build.
+        versionCode (System.getenv("GITHUB_RUN_NUMBER") ?: "1").toInteger()
+        versionName "1.0." + (System.getenv("GITHUB_RUN_NUMBER") ?: "0")
+    }
+
+    // Toujours la même clé : une nouvelle version s'installe par-dessus
+    // l'ancienne sans devoir la désinstaller.
+    signingConfigs {
+        release {
+            storeFile rootProject.file("metalflix-tv.jks")
+            storePassword "metalflixtv"
+            keyAlias "metalflix"
+            keyPassword "metalflixtv"
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            signingConfig signingConfigs.release
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_1_8
+        targetCompatibility JavaVersion.VERSION_1_8
+    }
+
+    lint {
+        abortOnError false
+        checkReleaseBuilds false
+    }
+}

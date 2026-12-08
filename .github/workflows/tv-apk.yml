@@ -1,0 +1,48 @@
+# Fabrique l'appli télé (Android TV, Google TV, Fire TV) et la met en
+# téléchargement sur la page « Releases » du dépôt, sous le nom MetalFlix-TV.apk.
+# Se relance tout seul quand le dossier tv-app change, ou à la main depuis
+# l'onglet Actions (« Run workflow »).
+name: Appli TV
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "tv-app/**"
+      - ".github/workflows/tv-apk.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.7"
+
+      - name: Construire l'APK
+        run: gradle -p tv-app assembleRelease --no-daemon --stacktrace
+
+      - name: Renommer
+        run: cp tv-app/app/build/outputs/apk/release/app-release.apk MetalFlix-TV.apk
+
+      - name: Publier dans « Releases »
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: tv-latest
+          name: Appli TV MetalFlix
+          body: |
+            Appli MetalFlix pour décodeurs et télés Android TV / Google TV (Bbox, Freebox Pop / Ultra / Mini 4K, SFR, Fire TV…).
+            Lien direct : https://github.com/${{ github.repository }}/releases/download/tv-latest/MetalFlix-TV.apk
+          files: MetalFlix-TV.apk
+          make_latest: true
