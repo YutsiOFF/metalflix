@@ -2416,3 +2416,6 @@ body {
     font-size: 0.68rem;
   }
 }
+
+/* Carrousel : le glissement horizontal au doigt va au carrousel, le défilement vertical reste natif. */
+.mx-hero { touch-action: pan-y; }

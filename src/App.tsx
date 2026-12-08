@@ -19,6 +19,7 @@ import {
 import { buildSagas, loadSagaSources, type SagaSource } from "./lib/sagas";
 import SagasPage from "./components/SagasPage";
 import { STUDIO_LABEL, loadStudios, titleKey, type StudioKey, type StudioSets } from "./lib/studios";
+import { loadTurc, turcRank } from "./lib/turc";
 import { currentProfileId, listProfiles, signOut, type Profile } from "./lib/accounts";
 import {
   clearHistory,
@@ -49,7 +50,7 @@ import AccountModal from "./components/AccountModal";
 import AccountPage from "./components/AccountPage";
 import InstallButton from "./components/InstallButton";
 import UpdateNotice from "./components/UpdateNotice";
-import { bestMovies, bestSeries, noteOf, trending as trendingRow } from "./selectors";
+import { bestMovies, bestSeries, noteOf, posterItems, trending as trendingRow } from "./selectors";
 
 type Route =
   | { name: "home" }
@@ -74,6 +75,7 @@ const SECTION_OF: Record<Exclude<NavKey, "home">, string> = {
   top10: "section-top10-series",
   series: "section-series",
   movies: "section-movies",
+  turc: "section-turc",
   sagas: "section-sagas",
   continue: "section-continue",
 };
@@ -168,12 +170,19 @@ export default function App() {
   // l'état de filtre : Pixar = Disney + animation, Star Wars = sagas).
   const [activeBrandKey, setActiveBrandKey] = useState<string | null>(null);
   const [studioSets, setStudioSets] = useState<StudioSets | null>(null);
+  // Titres turcs connus de Wikidata (en plus de la liste du build).
+  const [turcLive, setTurcLive] = useState<Map<string, number> | null>(null);
   useEffect(() => {
     let alive = true;
     const stop = afterSplash(() => {
       loadStudios()
         .then((sets) => {
           if (alive) setStudioSets(sets);
+        })
+        .catch(() => {});
+      loadTurc()
+        .then((map) => {
+          if (alive) setTurcLive(map);
         })
         .catch(() => {});
     });
@@ -280,22 +289,27 @@ export default function App() {
       if (!item.poster) return false;
       if (tab === "film" && item.category !== "film") return false;
       if (tab === "serie" && item.category !== "serie") return false;
+      if (tab === "turc" && turcRank(item, turcLive) === undefined) return false;
       if (genre !== "all" && !item.genres.includes(genre)) return false;
       if (platform !== "all" && !item.platforms.includes(platform)) return false;
       if (studio !== "all" && !(studioSets?.[studio].has(titleKey(item)) ?? false)) return false;
       return true;
     });
-  }, [catalog, genre, platform, studio, studioSets, tab]);
+  }, [catalog, genre, platform, studio, studioSets, tab, turcLive]);
 
   const results = useMemo(() => {
     const list = searchTitles(query, pool);
+    // Onglet Turc, tri par défaut : les plus populaires d'abord.
+    if (tab === "turc" && sort === "default" && !query.trim()) {
+      return [...list].sort((a, b) => (turcRank(a, turcLive) ?? 0) - (turcRank(b, turcLive) ?? 0));
+    }
     if (sort === "recent") return [...list].sort((a, b) => b.year - a.year);
     if (sort === "oldest") return [...list].sort((a, b) => a.year - b.year);
     if (sort === "rated") {
       return [...list].sort((a, b) => (noteOf(b) ?? 0) - (noteOf(a) ?? 0) || b.year - a.year);
     }
     return list;
-  }, [pool, query, sort]);
+  }, [pool, query, sort, tab, turcLive]);
 
   const numeric = /^\d+$/.test(query.trim());
   const numericHit = numeric ? findTitle(catalog, Number(query.trim())) : undefined;
@@ -315,8 +329,11 @@ export default function App() {
       movies,
       topSeries: series.slice(0, 10),
       series,
+      turc: posterItems(catalog.filter((item) => turcRank(item, turcLive) !== undefined))
+        .sort((a, b) => (turcRank(a, turcLive) ?? 0) - (turcRank(b, turcLive) ?? 0))
+        .slice(0, 24),
     };
-  }, [catalog]);
+  }, [catalog, turcLive]);
 
   /**
    * Les huit tuiles du bandeau, toujours affichées (comme la maquette). Seul
@@ -545,6 +562,14 @@ export default function App() {
       goHome();
       return;
     }
+    // « Turc » ouvre directement l'explorateur sur tous les titres turcs.
+    if (key === "turc") {
+      resetFilters();
+      setTab("turc");
+      openBrowse();
+      setNavKey("turc");
+      return;
+    }
     resetFilters();
     setNavKey(key);
     if (view === "browse") {
@@ -766,6 +791,23 @@ export default function App() {
                     openBrowse();
                   }}
                 />
+
+                {rows.turc.length ? (
+                  <Rail
+                    id="section-turc"
+                    head="Films & séries turcs"
+                    subtitle="Les dizi et films turcs les plus regardés"
+                    items={rows.turc}
+                    onOpen={openTitle}
+                    wantedIds={wantedIds}
+                    onToggleWatch={(title) => toggleWatch(snapshotOf(title))}
+                    onSeeAll={() => {
+                      resetFilters();
+                      setTab("turc");
+                      openBrowse();
+                    }}
+                  />
+                ) : null}
 
                 <SagaRail
                   id="section-sagas"

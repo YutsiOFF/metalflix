@@ -15,6 +15,9 @@ if not exist node_modules (
   call npm install || (echo [ERREUR] npm install a echoue. & pause & exit /b 1)
 )
 
+echo -- Mise a jour de la liste des films et series turcs (TMDB)...
+call node scripts/turc.mjs
+
 echo -- Verification du build avant de publier...
 call npm run build || (echo [ERREUR] Le build a echoue : rien n'a ete publie. & pause & exit /b 1)
 

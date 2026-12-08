@@ -5,7 +5,7 @@ import { normalize } from "../lib/catalog";
 import PosterCard from "./PosterCard";
 import SagaCard from "./SagaCard";
 
-export type BrowseTab = "all" | "film" | "serie" | "saga";
+export type BrowseTab = "all" | "film" | "serie" | "turc" | "saga";
 export type BrowseSort = "default" | "rated" | "recent" | "oldest";
 
 const SORT_LABEL: Record<BrowseSort, string> = {
@@ -19,6 +19,7 @@ const TAB_LABEL: Record<BrowseTab, string> = {
   all: "Tout",
   film: "Films",
   serie: "Séries",
+  turc: "Turc",
   saga: "Sagas",
 };
 
@@ -96,7 +97,9 @@ export default function BrowseView({
           ? "Films"
           : tab === "serie"
             ? "Séries"
-            : "Catalogue MetalFlix";
+            : tab === "turc"
+              ? "Films & séries turcs"
+              : "Catalogue MetalFlix";
 
   const subheading = loading
     ? "Chargement du catalogue…"

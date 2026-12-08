@@ -102,6 +102,8 @@ export interface Title {
   pending?: boolean;
   /** Picked up from the API after the build: its date has not been checked. */
   fresh?: boolean;
+  /** Turkish film or series: its popularity rank in turc.json (0 = most popular). */
+  turc?: number;
 }
 
 /** Compact rows from the build: [tmdbId, title, year, code, posterPath, genreMask, platformMask, alias?]. */
@@ -116,6 +118,8 @@ import { API_BASE } from "./moviez";
 // seen ended up in "Nouveautés" with a date that did not exist.
 import releaseData from "../data/releases.json";
 import topData from "../data/top.json";
+// Turkish titles (scripts/turc.mjs), most popular first, keyed like releases.
+import turcData from "../data/turc.json";
 
 const RELEASES = releaseData as { dates?: Record<string, string>; pending?: string[] };
 const RELEASE_DATES = RELEASES.dates ?? {};
@@ -123,6 +127,7 @@ const RELEASE_DATES = RELEASES.dates ?? {};
 // same number in two separate id spaces.
 const PENDING_KEYS = new Set(RELEASES.pending ?? []);
 const TODAY = new Date().toISOString().slice(0, 10);
+const TURC_RANK = new Map(((turcData as { keys?: string[] }).keys ?? []).map((key, rank) => [key, rank]));
 
 const POSTER_BASE = "https://image.tmdb.org/t/p/w500/";
 const CATEGORIES: Category[] = ["film", "serie", "anime"];
@@ -160,6 +165,7 @@ function toTitles(rows: CatalogRow[]): Title[] {
       genres: genresOf(mask ?? 0),
       platforms: platformsOf(platformMask ?? 0),
       source: "moviez",
+      turc: TURC_RANK.get(code === 0 ? `0:${id}` : `1:${id}`),
     } satisfies Title;
   });
 }

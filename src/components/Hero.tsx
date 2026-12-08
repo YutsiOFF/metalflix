@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type TouchEvent } from "react";
 import { Info, Play } from "lucide-react";
 import { GENRE_LABEL, type Title } from "../lib/catalog";
 import { loadBackdrops } from "../lib/artwork";
@@ -53,6 +53,41 @@ export default function Hero({ items, onPlay, onInfo }: HeroProps) {
     return () => window.clearTimeout(timer);
   }, [count, hidden, index, paused]);
 
+  /**
+   * Glisser le doigt sur l'image : vers la gauche = suivant, vers la droite =
+   * précédent. Seul un geste nettement horizontal compte, le défilement de la
+   * page vers le bas reste normal.
+   */
+  const swipe = useRef<{ x: number; y: number; t: number } | null>(null);
+  function onTouchStart(event: TouchEvent<HTMLElement>) {
+    if (event.touches.length !== 1) {
+      swipe.current = null;
+      return;
+    }
+    const touch = event.touches[0];
+    swipe.current = { x: touch.clientX, y: touch.clientY, t: Date.now() };
+  }
+  function onTouchEnd(event: TouchEvent<HTMLElement>) {
+    const start = swipe.current;
+    swipe.current = null;
+    if (!start || count < 2) return;
+    const touch = event.changedTouches[0];
+    if (!touch) return;
+    const dx = touch.clientX - start.x;
+    const dy = touch.clientY - start.y;
+    const fast = Date.now() - start.t < 300;
+    if (Math.abs(dx) < (fast ? 30 : 50) || Math.abs(dx) < Math.abs(dy) * 1.2) return;
+    setIndex((value) => (value + (dx < 0 ? 1 : -1) + count) % count);
+  }
+  // Le survol ne met en pause qu'avec une vraie souris : sur téléphone, un
+  // appui déclenche mouseenter sans jamais de mouseleave et figeait le carrousel.
+  const hoverOn = (event: ReactPointerEvent) => {
+    if (event.pointerType === "mouse") setPaused(true);
+  };
+  const hoverOff = (event: ReactPointerEvent) => {
+    if (event.pointerType === "mouse") setPaused(false);
+  };
+
   // Les fonds 16:9 viennent de la page visionneuse du proxy (artwork.ts) ;
   // l'affiche sert de repli quand un titre n'en a pas.
   useEffect(() => {
@@ -99,8 +134,11 @@ export default function Hero({ items, onPlay, onInfo }: HeroProps) {
       className="mx-hero"
       aria-roledescription="carrousel"
       aria-label="À la une"
-      onMouseEnter={() => setPaused(true)}
-      onMouseLeave={() => setPaused(false)}
+      onPointerEnter={hoverOn}
+      onPointerLeave={hoverOff}
+      onTouchStart={onTouchStart}
+      onTouchEnd={onTouchEnd}
+      onTouchCancel={() => (swipe.current = null)}
     >
       <div
         className={`mx-hero__layer${activeSlot === 0 ? " is-active" : ""}`}

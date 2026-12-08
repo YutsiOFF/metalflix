@@ -2,13 +2,14 @@ import { useEffect, useRef, useState } from "react";
 import { Bookmark, ChevronDown, LogIn, Play, Search, User, X } from "lucide-react";
 import type { LibraryItem } from "../lib/library";
 
-export type NavKey = "home" | "top10" | "series" | "movies" | "sagas" | "continue";
+export type NavKey = "home" | "top10" | "series" | "movies" | "turc" | "sagas" | "continue";
 
 const LINKS: { key: NavKey; label: string }[] = [
   { key: "home", label: "Accueil" },
   { key: "top10", label: "Top 10" },
   { key: "series", label: "Séries" },
   { key: "movies", label: "Films" },
+  { key: "turc", label: "Turc" },
   { key: "sagas", label: "Sagas" },
   { key: "continue", label: "En cours" },
 ];
