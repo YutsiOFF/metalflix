@@ -43,7 +43,7 @@ import Rail from "./components/Rail";
 import Showcase from "./components/Showcase";
 import SagaRail from "./components/SagaRail";
 import BrandsStrip, { type BrandTile } from "./components/BrandsStrip";
-import BrowseView, { type BrowseSort, type BrowseTab } from "./components/BrowseView";
+import BrowseView, { type BrowseSort, type BrowseTab, type GenreFilter } from "./components/BrowseView";
 import PlayerModal, { type PlaySubject } from "./components/PlayerModal";
 import DirectLookup from "./components/DirectLookup";
 import AccountModal from "./components/AccountModal";
@@ -75,7 +75,6 @@ const SECTION_OF: Record<Exclude<NavKey, "home">, string> = {
   top10: "section-top10-series",
   series: "section-series",
   movies: "section-movies",
-  turc: "section-turc",
   sagas: "section-sagas",
   continue: "section-continue",
 };
@@ -161,7 +160,7 @@ export default function App() {
   const [view, setView] = useState<"home" | "browse">("home");
   const [navKey, setNavKey] = useState<NavKey>("home");
   const [tab, setTab] = useState<BrowseTab>("all");
-  const [genre, setGenre] = useState<GenreKey | "all">("all");
+  const [genre, setGenre] = useState<GenreFilter>("all");
   const [sort, setSort] = useState<BrowseSort>("default");
   const [platform, setPlatform] = useState<PlatformKey | "all">("all");
   // Marvel / DC : une tuile de studio filtre comme une tuile de chaîne.
@@ -280,17 +279,23 @@ export default function App() {
     for (const item of catalog) for (const key of item.genres) counts.set(key, (counts.get(key) ?? 0) + 1);
     return [
       { value: "all" as const, label: "Tous les genres", count: catalog.length },
-      ...GENRE_ORDER.map((key) => ({ value: key, label: GENRE_LABEL[key], count: counts.get(key) ?? 0 })),
+      ...GENRE_ORDER.map((key) => ({ value: key as GenreFilter, label: GENRE_LABEL[key], count: counts.get(key) ?? 0 })),
+      {
+        value: "turc" as const,
+        label: "Turc",
+        count: catalog.filter((item) => turcRank(item, turcLive) !== undefined).length,
+      },
     ];
-  }, [catalog]);
+  }, [catalog, turcLive]);
 
   const pool = useMemo(() => {
     return catalog.filter((item) => {
       if (!item.poster) return false;
       if (tab === "film" && item.category !== "film") return false;
       if (tab === "serie" && item.category !== "serie") return false;
-      if (tab === "turc" && turcRank(item, turcLive) === undefined) return false;
-      if (genre !== "all" && !item.genres.includes(genre)) return false;
+      if (genre === "turc") {
+        if (turcRank(item, turcLive) === undefined) return false;
+      } else if (genre !== "all" && !item.genres.includes(genre)) return false;
       if (platform !== "all" && !item.platforms.includes(platform)) return false;
       if (studio !== "all" && !(studioSets?.[studio].has(titleKey(item)) ?? false)) return false;
       return true;
@@ -299,8 +304,8 @@ export default function App() {
 
   const results = useMemo(() => {
     const list = searchTitles(query, pool);
-    // Onglet Turc, tri par défaut : les plus populaires d'abord.
-    if (tab === "turc" && sort === "default" && !query.trim()) {
+    // Genre Turc, tri par défaut : les plus populaires d'abord.
+    if (genre === "turc" && sort === "default" && !query.trim()) {
       return [...list].sort((a, b) => (turcRank(a, turcLive) ?? 0) - (turcRank(b, turcLive) ?? 0));
     }
     if (sort === "recent") return [...list].sort((a, b) => b.year - a.year);
@@ -309,7 +314,7 @@ export default function App() {
       return [...list].sort((a, b) => (noteOf(b) ?? 0) - (noteOf(a) ?? 0) || b.year - a.year);
     }
     return list;
-  }, [pool, query, sort, tab, turcLive]);
+  }, [genre, pool, query, sort, turcLive]);
 
   const numeric = /^\d+$/.test(query.trim());
   const numericHit = numeric ? findTitle(catalog, Number(query.trim())) : undefined;
@@ -562,14 +567,6 @@ export default function App() {
       goHome();
       return;
     }
-    // « Turc » ouvre directement l'explorateur sur tous les titres turcs.
-    if (key === "turc") {
-      resetFilters();
-      setTab("turc");
-      openBrowse();
-      setNavKey("turc");
-      return;
-    }
     resetFilters();
     setNavKey(key);
     if (view === "browse") {
@@ -803,7 +800,7 @@ export default function App() {
                     onToggleWatch={(title) => toggleWatch(snapshotOf(title))}
                     onSeeAll={() => {
                       resetFilters();
-                      setTab("turc");
+                      setGenre("turc");
                       openBrowse();
                     }}
                   />

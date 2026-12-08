@@ -5,7 +5,9 @@ import { normalize } from "../lib/catalog";
 import PosterCard from "./PosterCard";
 import SagaCard from "./SagaCard";
 
-export type BrowseTab = "all" | "film" | "serie" | "turc" | "saga";
+export type BrowseTab = "all" | "film" | "serie" | "saga";
+/** Les genres TMDB, plus « Turc » (langue originale turque, voir lib/turc). */
+export type GenreFilter = GenreKey | "all" | "turc";
 export type BrowseSort = "default" | "rated" | "recent" | "oldest";
 
 const SORT_LABEL: Record<BrowseSort, string> = {
@@ -19,12 +21,11 @@ const TAB_LABEL: Record<BrowseTab, string> = {
   all: "Tout",
   film: "Films",
   serie: "Séries",
-  turc: "Turc",
   saga: "Sagas",
 };
 
 interface GenreOption {
-  value: GenreKey | "all";
+  value: GenreFilter;
   label: string;
   count: number;
 }
@@ -33,8 +34,8 @@ interface BrowseViewProps {
   query: string;
   tab: BrowseTab;
   onTab: (tab: BrowseTab) => void;
-  genre: GenreKey | "all";
-  onGenre: (genre: GenreKey | "all") => void;
+  genre: GenreFilter;
+  onGenre: (genre: GenreFilter) => void;
   genreOptions: GenreOption[];
   sort: BrowseSort;
   onSort: (sort: BrowseSort) => void;
@@ -97,9 +98,7 @@ export default function BrowseView({
           ? "Films"
           : tab === "serie"
             ? "Séries"
-            : tab === "turc"
-              ? "Films & séries turcs"
-              : "Catalogue MetalFlix";
+            : "Catalogue MetalFlix";
 
   const subheading = loading
     ? "Chargement du catalogue…"
