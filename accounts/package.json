@@ -1,0 +1,14 @@
+{
+  "name": "metalflix-comptes",
+  "private": true,
+  "type": "module",
+  "description": "API des comptes MetalFlix (Cloudflare Worker + D1, offre gratuite)",
+  "scripts": {
+    "dev": "wrangler dev --local",
+    "test": "node test/api.test.mjs",
+    "deploy": "wrangler deploy"
+  },
+  "devDependencies": {
+    "wrangler": "^3.114.0"
+  }
+}

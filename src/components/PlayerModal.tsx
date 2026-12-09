@@ -921,6 +921,11 @@ export default function PlayerModal({
           closeUiRef.current();
           return;
         }
+        const active = document.activeElement as HTMLElement | null;
+        if (isTv() && active && active !== document.body && active.closest(".mfp")) {
+          active.blur();
+          return;
+        }
         onClose();
       }
     };
@@ -1078,7 +1083,14 @@ export default function PlayerModal({
       if (key === "ArrowLeft" || key === "ArrowRight") {
         handled();
         skip(key === "ArrowLeft" ? -10 : 10);
-      } else if (key === "ArrowUp" || key === "ArrowDown") {
+      } else if (key === "ArrowUp") {
+        // Haut : la barre du haut (serveur, épisodes, fermer), en un seul appui.
+        handled();
+        (
+          document.querySelector<HTMLElement>(".hud-top-actions .glass-pill-btn") ??
+          document.querySelector<HTMLElement>(".mfp-play-btn")
+        )?.focus({ preventScroll: true });
+      } else if (key === "ArrowDown") {
         handled();
         document.querySelector<HTMLElement>(".mfp-play-btn")?.focus({ preventScroll: true });
       } else if (key === "Enter" || key === " ") {
@@ -1092,12 +1104,22 @@ export default function PlayerModal({
     return () => document.removeEventListener("keydown", onKey);
   });
 
-  // Barre endormie : on rend les flèches à l'avance / au retour rapide.
+  /** Télé : un bouton du lecteur est sélectionné (les commandes restent alors affichées). */
+  const [hudFocus, setHudFocus] = useState(false);
   useEffect(() => {
-    if (!isTv() || awake) return;
-    const active = document.activeElement as HTMLElement | null;
-    if (active?.closest(".hud-bottom, .hud-top")) active.blur();
-  }, [awake]);
+    if (!isTv()) return;
+    const sync = () => {
+      const active = document.activeElement as HTMLElement | null;
+      setHudFocus(Boolean(active && active !== document.body && active.closest(".mfp")));
+    };
+    const later = () => window.setTimeout(sync, 0);
+    document.addEventListener("focusin", sync);
+    document.addEventListener("focusout", later);
+    return () => {
+      document.removeEventListener("focusin", sync);
+      document.removeEventListener("focusout", later);
+    };
+  }, []);
 
   const toggleMute = () => {
     const video = videoRef.current;
@@ -1696,7 +1718,7 @@ export default function PlayerModal({
   // Fond animé de la maquette, seulement tant que l'image n'est pas là.
   const ambient = !ownVideo || (!play.playing && play.current < 0.5);
   useEffect(() => {
-    if (!ambient || stage !== "play") return;
+    if (!ambient || stage !== "play" || isTv()) return;
     const canvas = canvasRef.current;
     const ctx = canvas?.getContext("2d");
     if (!canvas || !ctx) return;
@@ -1734,6 +1756,27 @@ export default function PlayerModal({
     frame = requestAnimationFrame(loop);
     return () => cancelAnimationFrame(frame);
   }, [ambient, stage]);
+
+  // Télé : un menu ouvert reçoit la sélection (option active), et la rend au
+  // bouton qui l'a ouvert quand il se ferme.
+  const popOpener = useRef<HTMLElement | null>(null);
+  useEffect(() => {
+    if (!isTv()) return;
+    if (pop || drawer) {
+      if (!popOpener.current) popOpener.current = document.activeElement as HTMLElement | null;
+      const timer = window.setTimeout(() => {
+        const box = drawer ? ".episodes-drawer" : ".popover-menu.open";
+        (
+          document.querySelector<HTMLElement>(`${box} .selected, ${box} .current`) ??
+          document.querySelector<HTMLElement>(`${box} button:not([disabled])`)
+        )?.focus({ preventScroll: true });
+      }, 60);
+      return () => window.clearTimeout(timer);
+    }
+    const opener = popOpener.current;
+    popOpener.current = null;
+    if (opener?.isConnected) opener.focus({ preventScroll: true });
+  }, [pop, drawer]);
 
   // Un clic hors d'un menu le referme.
   useEffect(() => {
@@ -1846,7 +1889,7 @@ export default function PlayerModal({
         )
       : [];
 
-  const hudHidden = ownVideo && !awake && play.playing && !pop && !drawer && !upVisible;
+  const hudHidden = ownVideo && !awake && play.playing && !pop && !drawer && !upVisible && !hudFocus;
   const pauseVisible =
     ownVideo && !play.playing && !castDevice && !upVisible && !pop && !drawer && (play.current > 0.5 || blocked);
   const introVisible =

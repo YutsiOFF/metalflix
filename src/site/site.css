@@ -2427,3 +2427,139 @@ html.is-tv .episode-row:focus { background: rgba(255, 255, 255, 0.1); border-col
 /* Le contour du mode télé est déjà sur la carte : pas besoin d'en rajouter. */
 html.is-tv .carousel-arrow { display: none !important; }
 html.is-tv .cards-track { scroll-snap-type: none; }
+
+/* Le logo du titre n'est jamais rogné : la règle « .modal-hero img » (remplir
+   et rogner) est faite pour l'image de fond, pas pour lui. */
+.modal-hero .modal-title-logo {
+  width: auto;
+  height: auto;
+  max-width: min(460px, 75vw);
+  max-height: clamp(64px, 11vw, 140px);
+  object-fit: contain;
+  object-position: left bottom;
+}
+
+/* Lecteur sur télé : pas de grain, pas de fond animé, pas d'animations continues. */
+html.is-tv .mfp .film-grain,
+html.is-tv .mfp .cinema-canvas { display: none !important; }
+html.is-tv .mfp .video-backdrop-layer,
+html.is-tv .mfp .cast-pulse-ring { animation: none !important; }
+html.is-tv .mfp .hud-top,
+html.is-tv .mfp .hud-bottom,
+html.is-tv .mfp .popover-menu,
+html.is-tv .mfp .episodes-drawer { transition-duration: 0.15s !important; }
+/* Boutons du lecteur bien visibles à la télécommande. */
+html.is-tv .mfp .glass-pill-btn:focus,
+html.is-tv .mfp .ctrl-btn:focus,
+html.is-tv .mfp .ctrl-btn-wide:focus,
+html.is-tv .mfp .pop-option:focus,
+html.is-tv .mfp .speed-chip:focus,
+html.is-tv .mfp .season-tab:focus,
+html.is-tv .mfp .drawer-ep-item:focus,
+html.is-tv .mfp .btn-upnext-go:focus,
+html.is-tv .mfp .btn-upnext-cancel:focus,
+html.is-tv .mfp .pause-resume-btn:focus {
+  background: #fff !important;
+  color: #08090c !important;
+  outline: none !important;
+  box-shadow: 0 0 0 3px rgba(229, 9, 20, 0.9) !important;
+  transform: scale(1.06);
+}
+html.is-tv .mfp .glass-pill-btn { padding: 9px 16px; font-size: 0.9rem; }
+
+/* ============================================================
+   COMPTES & SYNCHRONISATION (src/site/cloud.js)
+   ============================================================ */
+.cloud-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 16px;
+  border-radius: var(--radius-lg);
+  background: linear-gradient(160deg, rgba(229, 9, 20, 0.12), rgba(16, 18, 24, 0.9) 70%);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+}
+.cloud-card p { font-size: 0.84rem; line-height: 1.5; color: var(--text-secondary); }
+.cloud-card .btn-crimson, .cloud-card .btn-glass { padding: 10px 14px; font-size: 0.88rem; }
+.cloud-title { font-weight: 700; font-size: 0.98rem; }
+.cloud-user { font-size: 0.9rem; color: var(--text-secondary); }
+.cloud-user strong { color: #fff; }
+.cloud-status { display: flex; align-items: center; gap: 8px; font-size: 0.78rem; font-weight: 600; color: var(--text-secondary); }
+.cloud-dot { width: 8px; height: 8px; border-radius: 50%; background: #22c55e; box-shadow: 0 0 10px rgba(34, 197, 94, 0.7); }
+.cloud-status[data-state="syncing"] .cloud-dot { background: #facc15; box-shadow: 0 0 10px rgba(250, 204, 21, 0.7); }
+.cloud-status[data-state="offline"] .cloud-dot,
+.cloud-status[data-state="error"] .cloud-dot { background: #ef4444; box-shadow: 0 0 10px rgba(239, 68, 68, 0.7); }
+.cloud-link-btn { text-align: left; padding: 9px 12px; border-radius: 10px; font-size: 0.88rem; font-weight: 500; color: var(--text-secondary); background: rgba(255, 255, 255, 0.04); transition: background 0.2s, color 0.2s; }
+.cloud-link-btn:hover { background: rgba(255, 255, 255, 0.1); color: #fff; }
+.cloud-link-btn.danger { color: #fca5a5; }
+.cloud-link-btn.danger:hover { background: rgba(229, 9, 20, 0.25); color: #fff; }
+
+.cloud-dialog {
+  position: fixed;
+  inset: 0;
+  z-index: 1500;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  background: rgba(0, 0, 0, 0.8);
+  backdrop-filter: blur(10px);
+  animation: fadeSimple 0.2s ease;
+}
+.cloud-dialog-card {
+  position: relative;
+  width: min(440px, 100%);
+  max-height: calc(100dvh - 40px);
+  overflow-y: auto;
+  padding: 28px;
+  border-radius: var(--radius-xl);
+  background: #0d1018;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow: 0 32px 90px rgba(0, 0, 0, 0.9);
+  animation: modalScaleIn 0.3s var(--ease-out-expo);
+}
+.cloud-dialog-card h2 { font-family: 'Bebas Neue', 'Outfit', sans-serif; font-size: 2.1rem; letter-spacing: 0.03em; line-height: 1; margin-bottom: 10px; }
+.cloud-eyebrow { font-size: 0.7rem; font-weight: 800; letter-spacing: 0.12em; color: #ff6b73; margin-bottom: 8px; }
+.cloud-lead { font-size: 0.88rem; line-height: 1.55; color: var(--text-secondary); margin-bottom: 18px; }
+.cloud-x { position: absolute; top: 14px; right: 14px; width: 36px; height: 36px; border-radius: 50%; background: rgba(255, 255, 255, 0.08); color: #fff; }
+.cloud-x:hover { background: var(--accent-red); }
+.cloud-form { display: flex; flex-direction: column; gap: 12px; }
+.cloud-form label { display: flex; flex-direction: column; gap: 6px; font-size: 0.8rem; font-weight: 600; color: var(--text-secondary); }
+.cloud-form input {
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  color: #fff;
+  font-size: 1rem;
+}
+.cloud-form input:focus { outline: none; border-color: var(--accent-red); box-shadow: 0 0 0 3px rgba(229, 9, 20, 0.25); }
+.cloud-error { min-height: 1.2em; font-size: 0.82rem; color: #fca5a5; }
+.cloud-submit { width: 100%; }
+.cloud-submit:disabled { opacity: 0.6; cursor: wait; }
+.cloud-links { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px; margin-top: 14px; }
+.cloud-links button { font-size: 0.82rem; color: var(--text-secondary); text-decoration: underline; }
+.cloud-links button:hover { color: #fff; }
+.cloud-code {
+  margin: 0 0 18px;
+  padding: 16px;
+  border-radius: 12px;
+  text-align: center;
+  font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace;
+  font-size: 1.35rem;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px dashed rgba(255, 255, 255, 0.3);
+  user-select: all;
+}
+.cloud-row { display: flex; gap: 10px; }
+.cloud-row > * { flex: 1; }
+.cloud-devices { display: flex; flex-direction: column; gap: 8px; }
+.cloud-device { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px; border-radius: 12px; background: rgba(255, 255, 255, 0.04); border: 1px solid rgba(255, 255, 255, 0.08); }
+.cloud-device small { display: block; margin-top: 3px; font-size: 0.74rem; color: var(--text-muted); }
+.cloud-device .btn-glass { padding: 8px 12px; font-size: 0.8rem; }
+.cloud-tag { font-size: 0.66rem; font-weight: 700; padding: 2px 7px; border-radius: 5px; background: var(--accent-red); color: #fff; }
+@media (max-width: 1024px) {
+  #cloud-panel { width: 100%; }
+}

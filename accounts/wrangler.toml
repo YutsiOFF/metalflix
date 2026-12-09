@@ -1,0 +1,14 @@
+# Worker des comptes MetalFlix (Cloudflare, offre gratuite).
+# Le script comptes-installer.cmd remplit database_id tout seul.
+name = "metalflix-comptes"
+main = "src/index.js"
+compatibility_date = "2026-01-01"
+
+[vars]
+# Sites autorisés à appeler l'API (séparés par des virgules).
+ALLOWED_ORIGINS = "https://yutsioff.github.io,http://localhost:5173,http://localhost:4173"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "metalflix-comptes"
+database_id = "3ff4ee27-3b06-47d4-a64d-38c19fd9b86f"

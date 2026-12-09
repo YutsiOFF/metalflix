@@ -213,7 +213,7 @@
           if (raw) return JSON.parse(raw);
         } catch {}
         return {
-          username: 'Kyllian',
+          username: '',
           avatarIdx: 0,
           continueWatching: [],
           watchlist: [],
@@ -229,6 +229,21 @@
           localStorage.setItem(STORAGE_KEY, JSON.stringify(account));
         } catch {}
         syncAccountUI();
+        // Compte connecté : le changement part vers le serveur (src/site/cloud.js).
+        if (window.MetalFlixCloud) window.MetalFlixCloud.onLocalChange(account);
+      }
+
+      /** État envoyé par le serveur : il remplace les listes de cet appareil, sans écho. */
+      function applyCloudState(lists, cloudUser) {
+        account.continueWatching = lists.continueWatching || [];
+        account.watched = lists.watched || [];
+        account.watchlist = lists.watchlist || [];
+        if (cloudUser) account.username = cloudUser;
+        try {
+          localStorage.setItem(STORAGE_KEY, JSON.stringify(account));
+        } catch {}
+        syncAccountUI();
+        refreshVisibleActionButtons();
       }
 
       function normalizeItem(raw, fallbackType = 'movie') {
@@ -261,6 +276,13 @@
           account.watchlist.splice(idx, 1);
           showToast(`Retiré de Ma Liste : ${norm.title}`);
         } else {
+          // Compte connecté : 20 titres maximum (le serveur le vérifie aussi).
+          const cloud = window.MetalFlixCloud;
+          if (cloud && cloud.isLoggedIn() && account.watchlist.length >= cloud.watchlistMax) {
+            showToast(`Ma liste est pleine (${cloud.watchlistMax} titres max) — retire un titre pour en ajouter un.`);
+            return;
+          }
+          norm.addedAt = Date.now();
           account.watchlist.unshift(norm);
           showToast(`Ajouté à Ma Liste : ${norm.title}`);
         }
@@ -1566,6 +1588,7 @@
         updateBodyScrollLock();
         document.querySelectorAll('.account-tab-btn').forEach(b => b.classList.toggle('active', b.dataset.atab === tab));
         syncAccountUI();
+        if (window.MetalFlixCloud) window.MetalFlixCloud.render();
       }
 
       function closeAccountPage() {
@@ -2552,6 +2575,9 @@
          ============================================================ */
       let lastSavedPct = -1;
       window.__mfSite = {
+        toast: (msg) => showToast(msg),
+        lists: () => ({ continueWatching: account.continueWatching, watched: account.watched, watchlist: account.watchlist }),
+        applyCloud: (lists, cloudUser) => applyCloudState(lists, cloudUser),
         isInWatchlist: (item) => isInWatchlist(item.id, item.media_type),
         toggleWatchlist: (item) => toggleWatchlist(item),
         progress(item, update) {

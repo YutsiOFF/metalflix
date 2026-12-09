@@ -12,6 +12,8 @@ import { initTv } from "./lib/tv";
 // Le lecteur doit être prêt à recevoir les demandes du site.
 import PlayerHost from "./site/PlayerHost";
 // Le site lui-même (logique de la maquette, TMDB en direct).
+// Comptes et synchronisation (avant le site : il s'y branche au démarrage).
+import "./site/cloud.js";
 import "./site/site.js";
 
 // Télé (appli MetalFlix TV, navigateur de télé ou ?tv=1) : mode télécommande.

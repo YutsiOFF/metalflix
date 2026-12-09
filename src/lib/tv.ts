@@ -47,6 +47,11 @@ const FOCUSABLE =
 function visible(el: HTMLElement): boolean {
   const rect = el.getBoundingClientRect();
   if (rect.width < 2 || rect.height < 2) return false;
+  return styleOk(el);
+}
+
+/** La partie coûteuse (style calculé) : faite seulement sur les quelques éléments retenus. */
+function styleOk(el: HTMLElement): boolean {
   if (el.closest("[inert], [aria-hidden='true']")) return false;
   const style = getComputedStyle(el);
   if (style.visibility === "hidden" || style.display === "none" || Number(style.opacity) === 0) return false;
@@ -62,14 +67,22 @@ function scope(): ParentNode {
   return document;
 }
 
+/**
+ * Ce qu'on peut sélectionner. Pour rester rapide sur un décodeur, on ne lit ici
+ * que la taille (une seule mise en page) ; le style n'est vérifié qu'au moment
+ * de choisir, sur les meilleurs candidats seulement.
+ */
 function candidates(): HTMLElement[] {
-  return Array.from(scope().querySelectorAll<HTMLElement>(FOCUSABLE)).filter(
-    (el) =>
-      visible(el) &&
-      !el.classList.contains("mf-modal__backdrop") &&
-      // Les petits boutons dans une affiche (watchlist…) : la fiche les a aussi.
-      (el.matches(CARDS) || !el.closest(CARDS)),
-  );
+  const out: HTMLElement[] = [];
+  for (const el of scope().querySelectorAll<HTMLElement>(FOCUSABLE)) {
+    if (el.classList.contains("mf-modal__backdrop")) continue;
+    // Les petits boutons dans une affiche (watchlist…) : la fiche les a aussi.
+    if (!el.matches(CARDS) && el.closest(CARDS)) continue;
+    const rect = el.getBoundingClientRect();
+    if (rect.width < 2 || rect.height < 2) continue;
+    out.push(el);
+  }
+  return out;
 }
 
 type Dir = "left" | "right" | "up" | "down";
@@ -79,8 +92,7 @@ function nextIn(dir: Dir, from: HTMLElement, list: HTMLElement[]): HTMLElement |
   const a = from.getBoundingClientRect();
   const ax = a.left + a.width / 2;
   const ay = a.top + a.height / 2;
-  let best: HTMLElement | null = null;
-  let bestScore = Infinity;
+  const scored: { el: HTMLElement; score: number }[] = [];
   for (const el of list) {
     if (el === from || from.contains(el) || el.contains(from)) continue;
     const b = el.getBoundingClientRect();
@@ -105,18 +117,18 @@ function nextIn(dir: Dir, from: HTMLElement, list: HTMLElement[]): HTMLElement |
       main = Math.max(0, a.top - b.bottom);
       side = Math.max(0, Math.max(a.left, b.left) - Math.min(a.right, b.right)) + Math.abs(bx - ax) * 0.3;
     }
-    const score = main + side * 2;
-    if (score < bestScore) {
-      bestScore = score;
-      best = el;
-    }
+    scored.push({ el, score: main + side * 2 });
   }
-  return best;
+  scored.sort((x, y) => x.score - y.score);
+  for (const { el } of scored) if (styleOk(el)) return el;
+  return null;
 }
 
 /** Point de départ : « Lecture » de l'accueil ou de la fiche, sinon le premier visible en haut à gauche. */
 function firstOnScreen(list: HTMLElement[]): HTMLElement | null {
-  const start = list.find((el) => el.matches(".mx-btn-play, .mf-detail__play, [data-tv-start], .detail-modal .btn-primary"));
+  const start = list.find(
+    (el) => el.matches(".mx-btn-play, .mf-detail__play, [data-tv-start], .detail-modal .btn-primary") && styleOk(el),
+  );
   if (start) return start;
   const onScreen = list.filter((el) => {
     const r = el.getBoundingClientRect();
@@ -128,7 +140,7 @@ function firstOnScreen(list: HTMLElement[]): HTMLElement | null {
     const b = y.getBoundingClientRect();
     return a.top - b.top || a.left - b.left;
   });
-  return pool[0] ?? null;
+  return pool.find(styleOk) ?? null;
 }
 
 function focusEl(el: HTMLElement, dir: Dir | null, fast = false) {
@@ -246,11 +258,30 @@ export function initTv(): void {
   // (sur « Lecture » quand il y en a un), sinon OK agirait sur ce qu'il y a derrière.
   let lastScope: ParentNode = document;
   let pending = 0;
-  new MutationObserver(() => {
+  const RELEVANT = '[role="dialog"], [aria-modal="true"], .modal-backdrop, .subview-panel';
+  new MutationObserver((mutations) => {
+    const matters = mutations.some(
+      (mutation) =>
+        mutation.type === "childList"
+          ? Array.from(mutation.addedNodes).some((node) => node instanceof HTMLElement && (node.matches?.(RELEVANT) || node.querySelector?.(RELEVANT))) ||
+            Array.from(mutation.removedNodes).some((node) => node instanceof HTMLElement && (node.matches?.(RELEVANT) || node.querySelector?.(RELEVANT))) ||
+            (mutation.target instanceof HTMLElement && Boolean(mutation.target.closest(RELEVANT)))
+          : mutation.target instanceof HTMLElement && mutation.target.matches(RELEVANT),
+    );
+    if (!matters) return;
     window.clearTimeout(pending);
     pending = window.setTimeout(() => {
       const now = scope();
-      if (now === lastScope) return;
+      if (now === lastScope) {
+        // Même fenêtre, mais son contenu vient d'arriver (fiche chargée depuis
+        // TMDB) : si on attendait sur la croix ou dans le vide, on passe sur « Regarder ».
+        const active = document.activeElement as HTMLElement | null;
+        if (now !== document && (!active || active === document.body || active.matches(".modal-close-btn"))) {
+          const start = (now as HTMLElement).querySelector<HTMLElement>("[data-tv-start], .detail-modal .btn-primary");
+          if (start && visible(start)) start.focus({ preventScroll: true });
+        }
+        return;
+      }
       lastScope = now;
       const active = document.activeElement;
       if (now !== document && (now as HTMLElement).querySelector?.(".mfp")) {
@@ -271,7 +302,7 @@ export function initTv(): void {
     subtree: true,
     // Le site ouvre et ferme ses fenêtres en changeant une classe (.open).
     attributes: true,
-    attributeFilter: ["class", "style", "hidden"],
+    attributeFilter: ["class", "hidden"],
   });
 
   let lastPageFocus: HTMLElement | null = null;

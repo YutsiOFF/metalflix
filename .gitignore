@@ -24,3 +24,6 @@ proxy/*.json.tmp
 proxy/*.ts
 proxy/dev.log
 proxy/stream*.json
+
+# Comptes (wrangler local)
+accounts/.wrangler/
