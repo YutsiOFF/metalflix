@@ -1663,10 +1663,8 @@
         const cast = (credits.cast || []).slice(0, 6).map(c => c.name).join(', ');
         const prod = (details.production_companies || []).slice(0, 2).map(p => p.name).join(', ');
 
-        document.getElementById('modal-badges').innerHTML = `
-          <span class="badge-chip vf">VF • VOSTFR</span>
-          ${prod ? `<span class="badge-chip">${escapeHtml(prod)}</span>` : ''}
-        `;
+        // Plus de pastilles au-dessus du titre : elles recouvraient le logo.
+        document.getElementById('modal-badges').innerHTML = '';
 
         document.getElementById('modal-meta').innerHTML = `
           <span class="hero-match">${Math.min(99, Math.round((details.vote_average || 7.5) * 10 + 12))}% Recommandé</span>
@@ -1841,7 +1839,7 @@
           initial = { season: 1, episode: 1 };
         }
         if (window.MetalFlixPlayer) {
-          window.MetalFlixPlayer.open({ item, anime: currentModalIsAnime, initial });
+          window.MetalFlixPlayer.open({ item, anime: currentModalIsAnime, initial, logo: titleLogoCache.get(`${item.media_type}_${item.id}`) || null });
           return;
         }
         legacyStartPlayer(episodeLabel);

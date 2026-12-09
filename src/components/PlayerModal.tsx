@@ -1,20 +1,10 @@
-import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
 import {
-  ArrowLeft,
   Bookmark,
   BookmarkCheck,
-  Cast,
   Check,
   Film,
-  Maximize,
-  Minimize,
-  Pause,
   Play,
-  RotateCcw,
-  RotateCw,
-  SkipForward,
-  Volume2,
-  VolumeX,
   X,
 } from "lucide-react";
 import {
@@ -45,7 +35,6 @@ import {
   stopCasting,
 } from "../lib/cast";
 import { loadDetails, type TitleDetails } from "../lib/details";
-import Dropdown from "./Dropdown";
 import { loadBackdrops } from "../lib/artwork";
 import { GENRE_LABEL, type Category, type GenreKey } from "../lib/catalog";
 import { findVfTitle, loadVfIndex, type VfTitle } from "../lib/vfstream";
@@ -72,6 +61,10 @@ export interface PlaySubject {
   seasons?: number | null;
   languages?: string[];
   genres?: GenreKey[];
+  /** Affichés sur l'écran de pause du lecteur (viennent de TMDB, via le site). */
+  overview?: string;
+  logo?: string;
+  rating?: number;
   /** Anime-Sama titles carry a slug instead of a TMDB id. */
   source?: "moviez" | "animesama";
   slug?: string;
@@ -140,6 +133,9 @@ export default function PlayerModal({
    * skips it: the viewer already chose this film and wants their episode.
    */
   const [stage, setStage] = useState<"detail" | "play">(initial ? "play" : "detail");
+  /** Menus / tiroir du lecteur ouverts : Échap les ferme avant de fermer le lecteur. */
+  const uiOpenRef = useRef(false);
+  const closeUiRef = useRef<() => void>(() => {});
   const [season, setSeason] = useState(initial?.season ?? 1);
   const [episode, setEpisode] = useState(initial?.episode ?? 1);
   const [lang, setLang] = useState<MoviezLang>("vf");
@@ -259,7 +255,7 @@ export default function PlayerModal({
   /** Name of the television playing this title, null when nothing is cast. */
   const [castDevice, setCastDevice] = useState<string | null>(null);
   /** iPhone/iPad: the cast button opens a small choice (AirPlay or Chromecast). */
-  const [castMenu, setCastMenu] = useState(false);
+  const [, setCastMenu] = useState(false);
   const [castCopied, setCastCopied] = useState(false);
   /** Set when the VLC link went nowhere: VLC is not installed on this iPhone. */
   const [vlcMissing, setVlcMissing] = useState(false);
@@ -613,7 +609,7 @@ export default function PlayerModal({
     };
   }, [stream]);
 
-  const [qualityOpen, setQualityOpen] = useState(false);
+  const [, setQualityOpen] = useState(false);
   const pickLevel = (index: number) => {
     if (hlsRef.current) hlsRef.current.currentLevel = index;
     setLevel(index);
@@ -920,7 +916,13 @@ export default function PlayerModal({
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") onClose();
+      if (event.key === "Escape") {
+        if (uiOpenRef.current) {
+          closeUiRef.current();
+          return;
+        }
+        onClose();
+      }
     };
     document.addEventListener("keydown", onKey);
     const previous = document.body.style.overflow;
@@ -1030,18 +1032,6 @@ export default function PlayerModal({
     wake();
   };
 
-  const onSurface = () => {
-    const video = videoRef.current;
-    if (!video) return;
-    // A tap on a sleeping player only brings the controls back.
-    if (!awake) {
-      wake();
-      return;
-    }
-    if (video.paused) video.play().catch(() => setBlocked(true));
-    else video.pause();
-    wake();
-  };
 
   const skip = (delta: number) => {
     const video = videoRef.current;
@@ -1062,7 +1052,7 @@ export default function PlayerModal({
     const onKey = (event: KeyboardEvent) => {
       if (event.defaultPrevented) return;
       const active = document.activeElement as HTMLElement | null;
-      const inBar = Boolean(active?.closest(".mf-skin__bar, .mf-menu, .mf-quality, .mf-castmenu"));
+      const inBar = Boolean(active?.closest(".hud-bottom, .hud-top, .popover-menu, .episodes-drawer, .upnext-card, .pause-overlay"));
       const key = event.key;
       const handled = () => {
         event.preventDefault();
@@ -1090,7 +1080,7 @@ export default function PlayerModal({
         skip(key === "ArrowLeft" ? -10 : 10);
       } else if (key === "ArrowUp" || key === "ArrowDown") {
         handled();
-        document.querySelector<HTMLElement>(".mf-skin__btn--play")?.focus({ preventScroll: true });
+        document.querySelector<HTMLElement>(".mfp-play-btn")?.focus({ preventScroll: true });
       } else if (key === "Enter" || key === " ") {
         if (active && active !== document.body && active.tagName !== "VIDEO" && !active.closest(".mf-player__video"))
           return;
@@ -1106,7 +1096,7 @@ export default function PlayerModal({
   useEffect(() => {
     if (!isTv() || awake) return;
     const active = document.activeElement as HTMLElement | null;
-    if (active?.closest(".mf-skin")) active.blur();
+    if (active?.closest(".hud-bottom, .hud-top")) active.blur();
   }, [awake]);
 
   const toggleMute = () => {
@@ -1248,16 +1238,6 @@ export default function PlayerModal({
     } catch {
       window.prompt("Lien du flux à coller dans une app de cast :", castUrl);
     }
-  };
-
-  /** "2:07" or "1:42:58" — the sheet already prints durations this way. */
-  const clock = (value: number) => {
-    if (!Number.isFinite(value) || value <= 0) return "0:00";
-    const total = Math.floor(value);
-    const hours = Math.floor(total / 3600);
-    const minutes = Math.floor((total % 3600) / 60);
-    const seconds = String(total % 60).padStart(2, "0");
-    return hours ? `${hours}:${String(minutes).padStart(2, "0")}:${seconds}` : `${minutes}:${seconds}`;
   };
 
   // The player page lives on the proxy origin and reports its position through
@@ -1599,131 +1579,326 @@ export default function PlayerModal({
     </div>
   );
 
+  /* ================================================================
+     HABILLAGE « player.html » (maquette) — branché sur le vrai lecteur
+     ================================================================ */
+  type Pop = "subs" | "quality" | "cast" | "source" | "lang" | null;
+  const [pop, setPop] = useState<Pop>(null);
+  const [drawer, setDrawer] = useState(false);
+  const [drawerSeason, setDrawerSeason] = useState(season);
+  useEffect(() => {
+    if (drawer) setDrawerSeason(season);
+  }, [drawer, season]);
+  const [remaining, setRemaining] = useState(false);
+  const [speed, setSpeed] = useState(1);
+  const [sub, setSub] = useState<"off" | "fr" | "en">(isAnime ? "fr" : "off");
+  // VOSTFR et animés : les sous-titres français s'allument d'eux-mêmes.
+  useEffect(() => {
+    if (lang === "vostfr" || isAnime) setSub((value) => (value === "off" ? "fr" : value));
+  }, [lang, isAnime]);
+  const [cue, setCue] = useState("");
+  const [toast, setToast] = useState("");
+  const toastTimer = useRef<number | null>(null);
+  const say = (message: string) => {
+    setToast(message);
+    if (toastTimer.current) window.clearTimeout(toastTimer.current);
+    toastTimer.current = window.setTimeout(() => setToast(""), 2200);
+  };
+  useEffect(() => {
+    if (notice) say(notice);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [notice]);
+  const [flash, setFlash] = useState<{ kind: "play" | "pause" | "back" | "fwd"; n: number } | null>(null);
+  const [hover, setHover] = useState<number | null>(null);
+  const [scrubbing, setScrubbing] = useState(false);
+  const timelineRef = useRef<HTMLDivElement>(null);
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const trackRef = useRef<HTMLTrackElement>(null);
+  const clickTimer = useRef<number | null>(null);
+
+  uiOpenRef.current = Boolean(pop || drawer);
+  closeUiRef.current = () => {
+    setPop(null);
+    setDrawer(false);
+  };
+
+  const ownVideo = Boolean(stream && !sourceFail);
+  const frameMode =
+    (status === "ready" && reachable !== false && isSama) ||
+    Boolean(vfSrc) ||
+    (server === "metalflix2" && mf2.state === "ready" && Boolean(mf2.result) && !stream);
+
+  const qualityLabel = level >= 0 && levels[level] ? `${levels[level]}p` : height ? `${height}p` : "Auto";
+  const fmt = (sec: number) => {
+    const s = Math.max(0, Math.floor(Number.isFinite(sec) ? sec : 0));
+    const h = Math.floor(s / 3600);
+    const m = Math.floor((s % 3600) / 60);
+    const r = s % 60;
+    if (h > 0) return `${h}:${String(m).padStart(2, "0")}:${String(r).padStart(2, "0")}`;
+    return `${String(m).padStart(2, "0")}:${String(r).padStart(2, "0")}`;
+  };
+
+  const pct = play.duration ? Math.min(100, Math.max(0, (play.current / play.duration) * 100)) : 0;
+  const bufPct = play.duration ? Math.min(100, (play.buffered / play.duration) * 100) : 0;
+  const remainingSec = play.duration > 0 ? play.duration - play.current : Infinity;
+
+  // Carte « Épisode suivant / Fin du film » sur les 16 dernières secondes.
+  const [upDismissed, setUpDismissed] = useState(false);
+  const [upCount, setUpCount] = useState(10);
+  useEffect(() => setUpDismissed(false), [season, episode, server]);
+  const upVisible = ownVideo && play.duration > 30 && remainingSec <= 16 && !upDismissed && !castDevice;
+  const upNextKey = nextEpisode ? `${nextEpisode.season}:${nextEpisode.episode}` : "";
+  useEffect(() => {
+    setUpCount(10);
+    if (!upVisible || !upNextKey) return;
+    const timer = window.setInterval(() => setUpCount((value) => value - 1), 1000);
+    return () => window.clearInterval(timer);
+  }, [upVisible, upNextKey]);
+  useEffect(() => {
+    if (upVisible && nextEpisode && upCount <= 0) goNext();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [upCount]);
+  const nextIsSeason = Boolean(nextEpisode && nextEpisode.season !== season);
+
+  // Vitesse de lecture.
+  useEffect(() => {
+    const video = videoRef.current;
+    if (video) video.playbackRate = speed;
+  }, [speed, stream, play.duration]);
+
+  // Sous-titres : la piste WebVTT de Moviez, dessinée dans le style de la maquette.
+  const subSrc =
+    sub === "off" || isSama
+      ? ""
+      : subject.type === "series"
+        ? `${API_BASE}/vtt/${subject.id}?lang=${sub}&s=${season}&e=${episode}`
+        : `${API_BASE}/vtt/${subject.id}?lang=${sub}`;
+  useEffect(() => {
+    setCue("");
+    const track = trackRef.current?.track;
+    if (!track) return;
+    track.mode = "hidden";
+    const onCue = () => {
+      const cues = track.activeCues;
+      const lines: string[] = [];
+      if (cues) {
+        for (let index = 0; index < cues.length; index += 1) {
+          const text = (cues[index] as VTTCue).text ?? "";
+          if (text) lines.push(text.replace(/<[^>]+>/g, ""));
+        }
+      }
+      setCue(lines.join("\n"));
+    };
+    track.addEventListener("cuechange", onCue);
+    return () => track.removeEventListener("cuechange", onCue);
+  }, [subSrc, stream]);
+
+  // Fond animé de la maquette, seulement tant que l'image n'est pas là.
+  const ambient = !ownVideo || (!play.playing && play.current < 0.5);
+  useEffect(() => {
+    if (!ambient || stage !== "play") return;
+    const canvas = canvasRef.current;
+    const ctx = canvas?.getContext("2d");
+    if (!canvas || !ctx) return;
+    const orbs = Array.from({ length: 18 }, (_, i) => ({
+      x: (i * 0.17) % 1,
+      y: (i * 0.29) % 1,
+      r: 70 + (i % 5) * 45,
+      vx: (i % 2 ? 1 : -1) * 0.00018 * (1 + (i % 3) * 0.4),
+      vy: (i % 3 ? -1 : 1) * 0.00014,
+      hue: i % 4 === 0 ? "229, 9, 20" : i % 3 === 0 ? "56, 189, 248" : "255, 255, 255",
+      alpha: i % 4 === 0 ? 0.12 : 0.055,
+    }));
+    let frame = 0;
+    const loop = () => {
+      if (canvas.width !== canvas.clientWidth || canvas.height !== canvas.clientHeight) {
+        canvas.width = canvas.clientWidth || 1280;
+        canvas.height = canvas.clientHeight || 720;
+      }
+      const cw = canvas.width;
+      const ch = canvas.height;
+      ctx.clearRect(0, 0, cw, ch);
+      for (const orb of orbs) {
+        orb.x = (orb.x + orb.vx + 1) % 1;
+        orb.y = (orb.y + orb.vy + 1) % 1;
+        const gx = orb.x * cw;
+        const gy = orb.y * ch;
+        const grad = ctx.createRadialGradient(gx, gy, 0, gx, gy, orb.r * 1.9);
+        grad.addColorStop(0, `rgba(${orb.hue}, ${orb.alpha})`);
+        grad.addColorStop(1, "rgba(0,0,0,0)");
+        ctx.fillStyle = grad;
+        ctx.fillRect(gx - orb.r * 2, gy - orb.r * 2, orb.r * 4, orb.r * 4);
+      }
+      frame = requestAnimationFrame(loop);
+    };
+    frame = requestAnimationFrame(loop);
+    return () => cancelAnimationFrame(frame);
+  }, [ambient, stage]);
+
+  // Un clic hors d'un menu le referme.
+  useEffect(() => {
+    if (!pop) return;
+    const onDown = (event: PointerEvent) => {
+      if (!(event.target as HTMLElement).closest(".popover-wrap")) setPop(null);
+    };
+    document.addEventListener("pointerdown", onDown);
+    return () => document.removeEventListener("pointerdown", onDown);
+  }, [pop]);
+
+  const toggleFx = () => {
+    const video = videoRef.current;
+    if (!video) return;
+    const willPlay = video.paused;
+    togglePlay();
+    setFlash({ kind: willPlay ? "play" : "pause", n: Date.now() });
+  };
+  const seekFx = (delta: number) => {
+    skip(delta);
+    setFlash({ kind: delta < 0 ? "back" : "fwd", n: Date.now() });
+  };
+  const seekToRatio = (ratio: number) => {
+    const video = videoRef.current;
+    if (!video || !play.duration) return;
+    video.currentTime = Math.max(0, Math.min(play.duration - 0.4, ratio * play.duration));
+    wake();
+  };
+  const ratioAt = (clientX: number) => {
+    const rect = timelineRef.current?.getBoundingClientRect();
+    if (!rect || !rect.width) return 0;
+    return Math.min(1, Math.max(0, (clientX - rect.left) / rect.width));
+  };
+  const nudgeVolume = (delta: number) => {
+    const next = Math.max(0, Math.min(1, (play.muted ? 0 : play.volume) + delta));
+    setVolume(next);
+    say(`Volume : ${Math.round(next * 100)}%`);
+  };
+
+  // Raccourcis clavier de la maquette (PC). La télécommande a les siens (plus haut).
+  useEffect(() => {
+    if (isTv() || stage !== "play" || !ownVideo) return;
+    const onKey = (event: KeyboardEvent) => {
+      const target = event.target as HTMLElement | null;
+      if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA")) return;
+      if (event.altKey || event.ctrlKey || event.metaKey) return;
+      const k = event.key.toLowerCase();
+      if (k === " " || k === "k") {
+        event.preventDefault();
+        toggleFx();
+      } else if (event.key === "ArrowLeft" || k === "j") {
+        event.preventDefault();
+        seekFx(-10);
+      } else if (event.key === "ArrowRight" || k === "l") {
+        event.preventDefault();
+        seekFx(10);
+      } else if (k === "m") {
+        toggleMute();
+        say(play.muted ? `Volume : ${Math.round(play.volume * 100)}%` : "Son coupé");
+      } else if (k === "f") {
+        if (canFullscreen) void toggleFullscreen();
+      } else if (event.key === "ArrowUp") {
+        event.preventDefault();
+        nudgeVolume(0.1);
+      } else if (event.key === "ArrowDown") {
+        event.preventDefault();
+        nudgeVolume(-0.1);
+      }
+      wake();
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  });
+
+  const onStageClick = (event: ReactMouseEvent) => {
+    if (pop || drawer) {
+      setPop(null);
+      setDrawer(false);
+      return;
+    }
+    // Sur téléphone, un appui sur l'image endormie ramène d'abord les commandes.
+    if (!awake && play.playing) {
+      wake();
+      return;
+    }
+    if (event.detail === 1) {
+      if (clickTimer.current) window.clearTimeout(clickTimer.current);
+      clickTimer.current = window.setTimeout(toggleFx, 180);
+    }
+  };
+  const onStageDouble = (delta: number) => {
+    if (clickTimer.current) window.clearTimeout(clickTimer.current);
+    seekFx(delta);
+  };
+
+  const video = videoRef.current as
+    | (HTMLVideoElement & { webkitShowPlaybackTargetPicker?: () => void; remote?: { prompt?: () => Promise<void> } })
+    | null;
+  const canGoogleCast = !ios && castReady();
+  const canAirPlay = ios || typeof video?.webkitShowPlaybackTargetPicker === "function";
+  const canRemote = !canGoogleCast && !canAirPlay && Boolean(video?.remote?.prompt);
+
+  const serverOptions =
+    subject.type === "movie" && !isSama
+      ? SERVERS.filter(
+          (provider) =>
+            provider.enabled() &&
+            provider.supports({ ...subject, type: subject.type }) &&
+            (provider.id() !== "metalflix2" || mf2Support || server === "metalflix2"),
+        )
+      : [];
+
+  const hudHidden = ownVideo && !awake && play.playing && !pop && !drawer && !upVisible;
+  const pauseVisible =
+    ownVideo && !play.playing && !castDevice && !upVisible && !pop && !drawer && (play.current > 0.5 || blocked);
+  const introVisible =
+    ownVideo && subject.type === "series" && play.duration > 600 && play.current >= 8 && play.current <= 80;
+
+  const ICON_PLAY = (
+    <svg width="21" height="21" viewBox="0 0 24 24" fill="currentColor">
+      <polygon points="6 3 20 12 6 21 6 3" />
+    </svg>
+  );
+  const ICON_PAUSE = (
+    <svg width="21" height="21" viewBox="0 0 24 24" fill="currentColor">
+      <rect x="6" y="4" width="4" height="16" rx="1" />
+      <rect x="14" y="4" width="4" height="16" rx="1" />
+    </svg>
+  );
+  const volumeLevel = play.muted ? 0 : Math.round(play.volume * 100);
+  const castIcon = (size: number) => (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M2 8V6a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-6" />
+      <path d="M2 12a9 9 0 0 1 8 8" />
+      <path d="M2 16a5 5 0 0 1 4 4" />
+      <line x1="2" y1="20" x2="2.01" y2="20" />
+    </svg>
+  );
+
+  const stateBox = (children: ReactNode) => <div className="mfp-state">{children}</div>;
+  const pill = (label: string, onClick: () => void, crimson = false) => (
+    <button type="button" className={`glass-pill-btn${crimson ? " crimson" : ""}`} onClick={onClick}>
+      {label}
+    </button>
+  );
+
   const player = (
-    <div className="mf-play">
-      <header className="mf-play__head">
-        <button
-          type="button"
-          className="mf-play__back"
-          onClick={() => setStage("detail")}
-          aria-label="Retour à la fiche"
-          title="Retour à la fiche"
-        >
-          <ArrowLeft size={18} />
-        </button>
-
-        <div className="mf-play__id">
-          <p className="mf-play__eyebrow">
-            {kind}
-            {subject.year ? ` · ${subject.year}` : ""} ·{" "}
-            {isSama
-              ? "Anime-Sama"
-              : server === "vfstream"
-                ? "VFStream"
-                : server === "metalflix2"
-                  ? "MetalFlix-2"
-                  : "Moviez"}
-          </p>
-          <h2 className="mf-play__title">{subject.title}</h2>
-          <p className="mf-play__now">
-            <span className="mf-play__live" aria-hidden="true" />
-            {subject.type === "series" ? `Saison ${season} · Épisode ${episode}` : "Film complet"}
-            <span className="mf-dot" />
-            {langLabel(lang)}
-          </p>
-        </div>
-
-        <div className="mf-play__tools">
-          {canFullscreen ? (
-            <button
-              type="button"
-              className="mf-play__tool"
-              onClick={toggleFullscreen}
-              aria-pressed={fullscreen}
-              title={fullscreen ? "Réduire" : "Plein écran"}
-            >
-              {fullscreen ? <Minimize size={16} /> : <Maximize size={16} />}
-              <span>{fullscreen ? "Réduire" : "Plein écran"}</span>
-            </button>
-          ) : null}
-          {onToggleWatch ? (
-            <button
-              type="button"
-              className={`mf-play__tool${wanted ? " is-on" : ""}`}
-              aria-pressed={wanted}
-              onClick={() => onToggleWatch(subject)}
-              title={wanted ? "Retirer de ma liste" : "Ajouter à ma liste"}
-            >
-              {wanted ? <BookmarkCheck size={16} /> : <Bookmark size={16} />}
-              <span>{wanted ? "Dans ma liste" : "Ma liste"}</span>
-            </button>
-          ) : null}
-          {onToggleDone ? (
-            <button
-              type="button"
-              className={`mf-play__tool${done ? " is-on" : ""}`}
-              aria-pressed={done}
-              onClick={onToggleDone}
-              title={done ? "Marquer comme non vu" : "Marquer comme vu"}
-            >
-              <Check size={16} />
-              <span>{done ? "Vu" : "J'ai terminé"}</span>
-            </button>
-          ) : null}
-          <button
-            type="button"
-            className="mf-play__tool mf-play__tool--close"
-            onClick={onClose}
-            title="Fermer"
-            aria-label="Fermer"
-          >
-            <X size={16} />
-            <span>Fermer</span>
-          </button>
-        </div>
-      </header>
-
-      <div className="mf-player" ref={playerRef} onPointerMove={wake} onTouchStart={wake}>
-        {status === "loading" && (
-          <div className="mf-player__state">
-            <div className="mf-loader" aria-hidden="true" />
-            <p>Vérification de la disponibilité…</p>
-          </div>
-        )}
-        {server === "moviez" && status === "unavailable" && (
-          <div className="mf-player__state">
-            <h3>Titre indisponible</h3>
-            <p>Moviez ne sert pas encore ce titre. Le deuxième serveur le propose peut-être.</p>
-            {subject.type === "movie" ? (
-              <button type="button" className="mf-btn" onClick={() => setServer("vfstream")}>
-                Essayer VFStream
-              </button>
-            ) : null}
-          </div>
-        )}
-        {server === "moviez" && status === "error" && (
-          <div className="mf-player__state">
-            <h3>Lecteur injoignable</h3>
-            <p>Le lecteur n'a pas répondu. Réessayez dans un instant.</p>
-            {subject.type === "movie" ? (
-              <button type="button" className="mf-btn" onClick={() => setServer("vfstream")}>
-                Essayer VFStream
-              </button>
-            ) : null}
-          </div>
-        )}
-        {server === "moviez" && status === "ready" && reachable !== false && !isSama && !source && !sourceFail ? (
-          <div className="mf-player__state">
-            <div className="mf-loader" aria-hidden="true" />
-            <p>{reviving ? "Reconnexion au flux…" : "Préparation du flux…"}</p>
-          </div>
+    <div className="mfp" onPointerMove={wake} onTouchStart={wake}>
+      <div
+        ref={playerRef}
+        className={`player-shell${play.playing ? " playing" : " paused"}${hudHidden ? " hud-hidden idle-cursor" : ""}`}
+      >
+        {ambient ? (
+          <>
+            {still ? <img className="video-backdrop-layer" src={still} alt="" /> : null}
+            <canvas ref={canvasRef} className="cinema-canvas" />
+            <div className="film-grain" />
+          </>
         ) : null}
-        {/* Played here, on our own page: the signed playlist and its segments
-            come straight from Moviez's CDN, which allows our origin. */}
-        {stream && !sourceFail ? (
+
+        {/* La vraie vidéo (Moviez / MetalFlix-2 en HLS). */}
+        {ownVideo ? (
           <video
             ref={videoRef}
-            className="mf-player__video"
+            className="mfp-video"
             poster={still || undefined}
             playsInline
             autoPlay
@@ -1731,274 +1906,37 @@ export default function PlayerModal({
             crossOrigin="anonymous"
             x-webkit-airplay="allow"
             title={`Lecteur ${subject.title}`}
-            onClick={onSurface}
             onPlay={() => setBlocked(false)}
-          />
-        ) : null}
-        {/* Our own bar, in the site's colours: the native chrome is the one
-            thing that made the player look like somebody else's. */}
-        {stream && !sourceFail ? (
-          <div className={`mf-skin${awake || !play.playing ? "" : " is-idle"}`}>
-            {play.stalled ? <div className="mf-skin__spin" aria-hidden="true" /> : null}
-            <div className="mf-skin__bar">
-              <button
-                type="button"
-                className="mf-skin__btn mf-skin__btn--play"
-                onClick={togglePlay}
-                aria-label={play.playing ? "Pause" : "Lecture"}
-              >
-                {play.playing ? <Pause size={18} /> : <Play size={18} />}
-              </button>
-              <span className="mf-skin__time">{clock(play.current)}</span>
-              <input
-                type="range"
-                className="mf-skin__range"
-                min={0}
-                max={play.duration || 0}
-                step={0.1}
-                value={Math.min(play.current, play.duration || 0)}
-                style={
-                  {
-                    "--mf-fill": `${play.duration ? Math.min(100, (play.current / play.duration) * 100) : 0}%`,
-                    "--mf-buf": `${play.duration ? Math.min(100, (play.buffered / play.duration) * 100) : 0}%`,
-                  } as CSSProperties
-                }
-                onChange={(event) => {
-                  const video = videoRef.current;
-                  if (video) video.currentTime = Number(event.target.value);
-                  wake();
-                }}
-                aria-label="Avancement de la lecture"
+          >
+            {subSrc ? (
+              <track
+                key={subSrc}
+                ref={trackRef}
+                kind="subtitles"
+                src={subSrc}
+                srcLang={sub}
+                label={sub === "fr" ? "Français" : "Anglais"}
+                default
+                onError={() => say("Sous-titres indisponibles pour ce titre")}
               />
-              <span className="mf-skin__time mf-skin__time--total">{clock(play.duration)}</span>
-              {/* The two skips sit together, either side of the play button. */}
-              <div className="mf-skin__skips">
-                <button
-                  type="button"
-                  className="mf-skin__btn"
-                  onClick={() => skip(-10)}
-                  aria-label="Reculer de 10 secondes"
-                  title="Reculer de 10 secondes"
-                >
-                  <RotateCcw size={16} />
-                </button>
-                <button
-                  type="button"
-                  className="mf-skin__btn"
-                  onClick={() => skip(10)}
-                  aria-label="Avancer de 10 secondes"
-                  title="Avancer de 10 secondes"
-                >
-                  <RotateCw size={16} />
-                </button>
-              </div>
-              <div className="mf-skin__vol">
-                <button
-                  type="button"
-                  className="mf-skin__btn"
-                  onClick={toggleMute}
-                  aria-label={play.muted ? "Activer le son" : "Couper le son"}
-                  title={play.muted ? "Activer le son" : "Couper le son"}
-                >
-                  {play.muted ? <VolumeX size={17} /> : <Volume2 size={17} />}
-                </button>
-                {/* iOS ignores a media element's volume (hardware keys only),
-                    so the fader is only offered where it actually works. */}
-                {ios ? null : (
-                  <input
-                    type="range"
-                    className="mf-skin__volume"
-                    min={0}
-                    max={1}
-                    step={0.05}
-                    value={play.muted ? 0 : play.volume}
-                    style={
-                      { "--mf-fill": `${Math.round((play.muted ? 0 : play.volume) * 100)}%` } as CSSProperties
-                    }
-                    onChange={(event) => setVolume(Number(event.target.value))}
-                    aria-label="Volume"
-                  />
-                )}
-              </div>
-              {height || levels.length > 1 ? (
-                <div className="mf-quality">
-                  <button
-                    type="button"
-                    className="mf-quality__btn"
-                    onClick={() => levels.length > 1 && setQualityOpen((value) => !value)}
-                    aria-haspopup={levels.length > 1 ? "menu" : undefined}
-                    aria-expanded={levels.length > 1 ? qualityOpen : undefined}
-                    title={
-                      levels.length > 1
-                        ? "Choisir la qualité"
-                        : "Qualité du fichier : la source n'en propose qu'une pour ce titre"
-                    }
-                  >
-                    {level >= 0 && levels[level] ? `${levels[level]}p` : height ? `${height}p` : "Auto"}
-                    {levels.length > 1 && level < 0 ? <small>AUTO</small> : null}
-                  </button>
-                  {qualityOpen && levels.length > 1 ? (
-                    <div className="mf-quality__menu" role="menu">
-                      {levels
-                        .map((value, index) => ({ value, index }))
-                        .sort((a, b) => b.value - a.value)
-                        .map(({ value, index }) => (
-                          <button
-                            key={index}
-                            type="button"
-                            role="menuitemradio"
-                            aria-checked={level === index}
-                            className={level === index ? "is-on" : ""}
-                            onClick={() => pickLevel(index)}
-                          >
-                            {value}p{value >= 1080 ? <small>HD</small> : value >= 720 ? <small>HD</small> : null}
-                          </button>
-                        ))}
-                      <button
-                        type="button"
-                        role="menuitemradio"
-                        aria-checked={level < 0}
-                        className={level < 0 ? "is-on" : ""}
-                        onClick={() => pickLevel(-1)}
-                      >
-                        Auto
-                      </button>
-                    </div>
-                  ) : null}
-                </div>
-              ) : null}
-              <button
-                type="button"
-                className={`mf-skin__btn mf-skin__btn--cast${castDevice ? " is-on" : ""}`}
-                onClick={startCast}
-                aria-label={castDevice ? `Arrêter la lecture sur ${castDevice}` : "Caster sur la télévision"}
-                title={castDevice ? `Arrêter la lecture sur ${castDevice}` : "Caster sur la télévision (Chromecast, AirPlay)"}
-              >
-                <Cast size={17} />
-              </button>
-              {canFullscreen ? (
-                <button
-                  type="button"
-                  className="mf-skin__btn mf-skin__btn--fs"
-                  onClick={toggleFullscreen}
-                  aria-label={fullscreen ? "Réduire" : "Plein écran"}
-                  title={fullscreen ? "Réduire" : "Plein écran"}
-                >
-                  {fullscreen ? <Minimize size={17} /> : <Maximize size={17} />}
-                </button>
-              ) : null}
-            </div>
-          </div>
-        ) : null}
-        {/* « Épisode suivant » sur l'image : il apparaît avec les commandes
-            (souris qui bouge, doigt qui touche l'écran) et reste affiché sur
-            la dernière minute et le générique de fin. */}
-        {subject.type === "series" && nextEpisode && ((source && !sourceFail) || isSama) ? (
-          <button
-            type="button"
-            className={`mf-player__next${
-              isSama ||
-              awake ||
-              !play.playing ||
-              (play.duration > 0 && play.duration - play.current < 90)
-                ? " is-visible"
-                : ""
-            }${play.duration > 0 && play.duration - play.current < 90 ? " is-ending" : ""}`}
-            onClick={goNext}
-          >
-            <SkipForward size={18} />
-            <span>
-              Épisode suivant
-              <small>
-                S{nextEpisode.season} · É{nextEpisode.episode}
-              </small>
-            </span>
-          </button>
-        ) : null}
-        {castMenu && source && !sourceFail ? (
-          <div className="mf-castmenu" role="dialog" aria-label="Caster sur la télévision">
-            <button
-              type="button"
-              className="mf-castmenu__close"
-              onClick={() => setCastMenu(false)}
-              aria-label="Fermer"
-            >
-              <X size={18} />
-            </button>
-            <h3>Caster sur la télé</h3>
-            <button type="button" className="mf-castmenu__opt" onClick={openAirPlay}>
-              <Cast size={22} />
-              <span>
-                <strong>AirPlay</strong>
-                <small>Apple TV, télé Samsung / LG / Sony compatibles</small>
-              </span>
-            </button>
-            <button type="button" className="mf-castmenu__opt" onClick={openInVlc}>
-              <Cast size={22} />
-              <span>
-                <strong>Chromecast</strong>
-                <small>S'ouvre dans l'app VLC : touche l'icône cast en haut, choisis ta Chromecast</small>
-              </span>
-            </button>
-            {vlcMissing ? (
-              <div className="mf-castmenu__missing" role="alert">
-                <p>
-                  VLC n'est pas installé sur cet iPhone. Apple bloque le Chromecast dans Safari : c'est l'app VLC
-                  (gratuite) qui fait le lien avec la télé.
-                </p>
-                <a
-                  className="mf-btn mf-btn--primary"
-                  href="https://apps.apple.com/app/vlc-media-player/id650377962"
-                  target="_blank"
-                  rel="noreferrer"
-                >
-                  Installer VLC
-                </a>
-              </div>
             ) : null}
-            <p className="mf-castmenu__note">
-              Pas encore VLC ?{" "}
-              <a href="https://apps.apple.com/app/vlc-media-player/id650377962" target="_blank" rel="noreferrer">
-                L'installer (gratuit)
-              </a>{" "}
-              ·{" "}
-              <button type="button" onClick={copyStream}>
-                {castCopied ? "Lien copié ✓" : "Copier le lien du flux"}
-              </button>
-            </p>
+          </video>
+        ) : null}
+        <div className="cinema-vignette" />
+
+        {ownVideo ? (
+          <div className="stage-hit-area" onClick={onStageClick}>
+            <div onDoubleClick={() => onStageDouble(-10)} />
+            <div onDoubleClick={() => onStageDouble(10)} />
           </div>
         ) : null}
-        {castDevice && source && !sourceFail ? (
-          <div className="mf-player__casting" role="status">
-            <Cast size={34} strokeWidth={1.6} />
-            <p>
-              Lecture sur <strong>{castDevice}</strong>
-            </p>
-            <button type="button" className="mf-btn" onClick={startCast}>
-              Reprendre ici
-            </button>
-          </div>
-        ) : null}
-        {blocked && stream && !sourceFail ? (
-          <button
-            type="button"
-            className="mf-player__launch"
-            onClick={() => {
-              videoRef.current?.play().catch(() => {});
-              setBlocked(false);
-            }}
-          >
-            <Play size={22} strokeWidth={2.4} />
-            Lancer la lecture
-          </button>
-        ) : null}
-        {/* Anime-Sama only: that page is our own, served by the Worker. A film
-            never falls back to a foreign player — the site keeps its own. */}
+
+        {/* Lecteurs extérieurs (Anime-Sama, VFStream, MetalFlix-2 embed). */}
         {status === "ready" && reachable !== false && isSama ? (
           <iframe
             key={src}
             ref={frameRef}
-            className="mf-player__frame"
+            className="mfp-frame"
             src={src}
             title={`Lecteur ${subject.title}`}
             sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-modals allow-downloads allow-presentation allow-orientation-lock"
@@ -2007,43 +1945,11 @@ export default function PlayerModal({
             referrerPolicy="no-referrer"
           />
         ) : null}
-        {/* VFStream : l'embed de l'hébergeur retenu, monté dans NOTRE cadre —
-            leur page VF-PLAYER (barre latérale, loader, clé TMDB) ne charge
-            jamais. C'est notre lecteur, avec notre en-tête et nos réglages.
-            Le référent est celui que la page VFStream envoie elle-même : le
-            site est en no-referrer, ce qui laisserait l'embed sans origine. */}
-        {server === "vfstream" && vf.state === "loading" ? (
-          <div className="mf-player__state">
-            <div className="mf-loader" aria-hidden="true" />
-            <p>Connexion à VFStream…</p>
-          </div>
-        ) : null}
-        {server === "vfstream" && vf.state === "empty" ? (
-          <div className="mf-player__state">
-            <h3>VFStream ne propose pas ce film</h3>
-            <p>Cette source n&apos;a pas encore ce titre. Le lecteur MetalFlix reste disponible.</p>
-            <button type="button" className="mf-btn" onClick={() => setServer("moviez")}>
-              Revenir à MetalFlix
-            </button>
-          </div>
-        ) : null}
-        {server === "vfstream" && vf.state === "error" ? (
-          <div className="mf-player__state">
-            <h3>VFStream injoignable</h3>
-            <p>La base des hébergeurs n&apos;a pas répondu. Réessaie dans un moment.</p>
-            <button type="button" className="mf-btn" onClick={() => setVfTry((value) => value + 1)}>
-              Réessayer
-            </button>
-            <button type="button" className="mf-btn" onClick={() => setServer("moviez")}>
-              Revenir à MetalFlix
-            </button>
-          </div>
-        ) : null}
         {server === "vfstream" && vfSrc ? (
           <iframe
             key={vfSrc}
             ref={frameRef}
-            className="mf-player__frame"
+            className="mfp-frame"
             src={vfSrc}
             title={`Lecteur VFStream — ${subject.title}`}
             allow="autoplay; fullscreen; encrypted-media; picture-in-picture"
@@ -2051,45 +1957,17 @@ export default function PlayerModal({
             referrerPolicy="strict-origin-when-cross-origin"
           />
         ) : null}
-        {/* MetalFlix-2 : l'URL n'existe pas d'avance, elle est résolue pour ce
-            film ; le cadre reste le nôtre, et le référent est l'origine. */}
-        {server === "metalflix2" && mf2.state === "loading" ? (
-          <div className="mf-player__state">
-            <div className="mf-loader" aria-hidden="true" />
-            <p>Résolution du flux MetalFlix-2…</p>
-          </div>
-        ) : null}
-        {server === "metalflix2" && mf2.state === "failed" ? (
-          <div className="mf-player__state">
-            <h3>MetalFlix-2 n&apos;a pas de flux</h3>
-            <p>{mf2.result?.detail || "La source n'a pas répondu."}</p>
-            <button
-              type="button"
-              className="mf-btn"
-              onClick={() => {
-                mf2Reloads.current = 0;
-                setMf2Force((value) => value + 1);
-              }}
-            >
-              Réessayer
-            </button>
-            <button type="button" className="mf-btn" onClick={() => setServer("moviez")}>
-              Revenir à MetalFlix
-            </button>
-          </div>
-        ) : null}
         {server === "metalflix2" && mf2.state === "ready" && mf2.result && !stream ? (
           <iframe
             key={mf2.result.embed_url}
             ref={frameRef}
-            className="mf-player__frame"
+            className="mfp-frame"
             src={mf2.result.embed_url}
             title={`Lecteur MetalFlix-2 — ${subject.title}`}
             allow="autoplay; fullscreen; encrypted-media; picture-in-picture"
             allowFullScreen
             referrerPolicy="origin"
             onError={() => {
-              // Hash expiré : une re-résolution, puis la bascule automatique.
               if (mf2Reloads.current >= 1) {
                 setMf2({ state: "failed", result: mf2.result });
                 return;
@@ -2099,157 +1977,831 @@ export default function PlayerModal({
             }}
           />
         ) : null}
-        {server === "moviez" && status === "ready" && reachable !== false && sourceFail && !isSama ? (
-          <div className="mf-player__state">
-            <h3>{noStream ? "Aucun fichier pour ce titre" : "Source indisponible"}</h3>
-            <p>
-              {noStream
-                ? "La source ne propose aucun fichier pour ce titre : ce n'est pas une panne passagère, réessayer n'y changera rien pour le moment."
-                : "Le flux n'a pas pu être récupéré à l'instant. Réessaie dans un moment."}
-            </p>
-            {noStream ? null : (
-              <button
-                type="button"
-                className="mf-btn"
-                onClick={() => {
-                  reviveTries.current = 0;
-                  reviveAt.current = null;
-                  setSourceFail(false);
-                  setCheckTick((value) => value + 1);
-                }}
-              >
-                Réessayer
-              </button>
-            )}
-            {subject.type === "movie" ? (
-              <button type="button" className="mf-btn" onClick={() => setServer("vfstream")}>
-                Essayer VFStream
-              </button>
-            ) : null}
+
+        {/* États : chargement, indisponible, erreurs — mêmes actions qu'avant. */}
+        {status === "loading"
+          ? stateBox(
+              <>
+                <div className="mfp-spin" aria-hidden="true" />
+                <p>Vérification de la disponibilité…</p>
+              </>,
+            )
+          : null}
+        {server === "moviez" && status === "unavailable"
+          ? stateBox(
+              <>
+                <h3>Titre indisponible</h3>
+                <p>Ce titre n&apos;est pas encore disponible sur le lecteur MetalFlix.</p>
+                {subject.type === "movie" ? (
+                  <div className="mfp-state-actions">{pill("Essayer VFStream", () => setServer("vfstream"))}</div>
+                ) : null}
+              </>,
+            )
+          : null}
+        {server === "moviez" && status === "error"
+          ? stateBox(
+              <>
+                <h3>Lecteur injoignable</h3>
+                <p>Le lecteur n&apos;a pas répondu. Réessayez dans un instant.</p>
+                {subject.type === "movie" ? (
+                  <div className="mfp-state-actions">{pill("Essayer VFStream", () => setServer("vfstream"))}</div>
+                ) : null}
+              </>,
+            )
+          : null}
+        {server === "moviez" && status === "ready" && reachable !== false && !isSama && !source && !sourceFail
+          ? stateBox(
+              <>
+                <div className="mfp-spin" aria-hidden="true" />
+                <p>{reviving ? "Reconnexion au flux…" : "Préparation du flux…"}</p>
+              </>,
+            )
+          : null}
+        {server === "moviez" && status === "ready" && reachable !== false && sourceFail && !isSama
+          ? stateBox(
+              <>
+                <h3>{noStream ? "Aucun fichier pour ce titre" : "Source indisponible"}</h3>
+                <p>
+                  {noStream
+                    ? "La source ne propose aucun fichier pour ce titre : réessayer n'y changera rien pour le moment."
+                    : "Le flux n'a pas pu être récupéré à l'instant. Réessaie dans un moment."}
+                </p>
+                <div className="mfp-state-actions">
+                  {noStream
+                    ? null
+                    : pill(
+                        "Réessayer",
+                        () => {
+                          reviveTries.current = 0;
+                          reviveAt.current = null;
+                          setSourceFail(false);
+                          setCheckTick((value) => value + 1);
+                        },
+                        true,
+                      )}
+                  {subject.type === "movie" ? pill("Essayer VFStream", () => setServer("vfstream")) : null}
+                </div>
+              </>,
+            )
+          : null}
+        {server === "vfstream" && vf.state === "loading"
+          ? stateBox(
+              <>
+                <div className="mfp-spin" aria-hidden="true" />
+                <p>Connexion à VFStream…</p>
+              </>,
+            )
+          : null}
+        {server === "vfstream" && vf.state === "empty"
+          ? stateBox(
+              <>
+                <h3>VFStream ne propose pas ce film</h3>
+                <p>Cette source n&apos;a pas encore ce titre. Le lecteur MetalFlix reste disponible.</p>
+                <div className="mfp-state-actions">{pill("Revenir à MetalFlix", () => setServer("moviez"))}</div>
+              </>,
+            )
+          : null}
+        {server === "vfstream" && vf.state === "error"
+          ? stateBox(
+              <>
+                <h3>VFStream injoignable</h3>
+                <p>La base des hébergeurs n&apos;a pas répondu. Réessaie dans un moment.</p>
+                <div className="mfp-state-actions">
+                  {pill("Réessayer", () => setVfTry((value) => value + 1), true)}
+                  {pill("Revenir à MetalFlix", () => setServer("moviez"))}
+                </div>
+              </>,
+            )
+          : null}
+        {server === "metalflix2" && mf2.state === "loading"
+          ? stateBox(
+              <>
+                <div className="mfp-spin" aria-hidden="true" />
+                <p>Résolution du flux MetalFlix-2…</p>
+              </>,
+            )
+          : null}
+        {server === "metalflix2" && mf2.state === "failed"
+          ? stateBox(
+              <>
+                <h3>MetalFlix-2 n&apos;a pas de flux</h3>
+                <p>{mf2.result?.detail || "La source n'a pas répondu."}</p>
+                <div className="mfp-state-actions">
+                  {pill(
+                    "Réessayer",
+                    () => {
+                      mf2Reloads.current = 0;
+                      setMf2Force((value) => value + 1);
+                    },
+                    true,
+                  )}
+                  {pill("Revenir à MetalFlix", () => setServer("moviez"))}
+                </div>
+              </>,
+            )
+          : null}
+        {status === "ready" && reachable === false
+          ? stateBox(
+              <>
+                <h3>Lecteur indisponible pour le moment</h3>
+                <p>
+                  L&apos;hébergement du lecteur a atteint sa limite de la journée. La lecture revient d&apos;elle-même
+                  vers 00:00 UTC.
+                </p>
+                <div className="mfp-state-actions">{pill("Réessayer", () => setCheckTick((value) => value + 1), true)}</div>
+              </>,
+            )
+          : null}
+
+        {/* Diffusion en cours sur une télé. */}
+        <div className={`cast-overlay${castDevice && ownVideo ? " active" : ""}`}>
+          <div className="cast-pulse-ring">{castIcon(32)}</div>
+          <div style={{ fontSize: "1.18rem", fontWeight: 700 }}>Diffusion sur {castDevice ?? "la télé"}</div>
+          <div style={{ fontSize: "0.86rem", color: "var(--text-secondary)" }}>
+            {subject.title} • Qualité {qualityLabel}
           </div>
-        ) : null}
-        {status === "ready" && reachable === false ? (
-          <div className="mf-player__state">
-            <h3>Lecteur indisponible pour le moment</h3>
-            <p>
-              L'hébergement du lecteur a atteint sa limite de la journée. La lecture revient d'elle-même après la
-              remise à zéro, vers 00:00 UTC — le catalogue reste utilisable en attendant.
-            </p>
-            <button type="button" className="mf-btn" onClick={() => setCheckTick((value) => value + 1)}>
-              Réessayer
+          <button type="button" className="glass-pill-btn crimson" style={{ marginTop: 6 }} onClick={startCast}>
+            Arrêter la diffusion
+          </button>
+        </div>
+
+        <div className={`buffer-spinner${ownVideo && play.stalled ? " active" : ""}`} />
+
+        <div key={`c${flash?.n ?? 0}`} className={`center-feedback${flash && (flash.kind === "play" || flash.kind === "pause") ? " flash" : ""}`}>
+          {flash?.kind === "play" ? ICON_PLAY : flash?.kind === "pause" ? ICON_PAUSE : null}
+        </div>
+        <div key={`l${flash?.n ?? 0}`} className={`seek-burst left${flash?.kind === "back" ? " flash" : ""}`}>
+          ↺ −10s
+        </div>
+        <div key={`r${flash?.n ?? 0}`} className={`seek-burst right${flash?.kind === "fwd" ? " flash" : ""}`}>
+          +10s ↻
+        </div>
+
+        <div className="subtitle-layer">
+          <span className="subtitle-line">{sub !== "off" ? cue : ""}</span>
+        </div>
+
+        {/* Écran de pause : logo, résumé, « Reprendre la lecture ». */}
+        <div
+          className={`pause-overlay${pauseVisible ? " visible" : ""}`}
+          onClick={(event) => {
+            if (event.target === event.currentTarget) toggleFx();
+          }}
+        >
+          <div className="pause-card">
+            <div className="pause-status-row">
+              <span className="pause-pill">{blocked && play.current < 0.5 ? "▶ Prêt" : "❚❚ En pause"}</span>
+              <span>
+                {[
+                  subject.type === "series" ? `Saison ${season} • Épisode ${episode}` : "",
+                  subject.year ? String(subject.year) : "",
+                  play.duration ? fmt(play.duration) : "",
+                  subject.rating ? `★ ${subject.rating.toFixed(1)}` : "",
+                ]
+                  .filter(Boolean)
+                  .join(" • ")}
+              </span>
+            </div>
+            {subject.logo ? (
+              <img className="pause-title-logo" src={subject.logo} alt={subject.title} />
+            ) : (
+              <h2 className="pause-title-fallback">{subject.title}</h2>
+            )}
+            <p className="pause-synopsis">{subject.overview || details?.plot || "Lecture en pause sur METALFLIX."}</p>
+            <button
+              type="button"
+              className="pause-resume-btn"
+              onClick={(event) => {
+                event.stopPropagation();
+                videoRef.current?.play().catch(() => setBlocked(true));
+                setBlocked(false);
+              }}
+            >
+              <svg width="17" height="17" viewBox="0 0 24 24" fill="currentColor">
+                <polygon points="6 3 20 12 6 21 6 3" />
+              </svg>
+              {blocked && play.current < 0.5 ? "Lancer la lecture" : "Reprendre la lecture"}
             </button>
           </div>
+        </div>
+
+        {/* Barre du haut. */}
+        <header className="hud-top">
+          <div className="hud-title-group">
+            <span className="brand-pill">METALFLIX</span>
+            <div className="hud-meta-stack">
+              <div className="hud-media-title">
+                <span>{subject.title}</span>
+                {ownVideo && (height || levels.length) ? (
+                  <span className="pop-badge" style={{ background: "rgba(229,9,20,0.85)", color: "#fff" }}>
+                    {qualityLabel}
+                  </span>
+                ) : null}
+              </div>
+              <div className="hud-ep-sub">
+                {subject.type === "series"
+                  ? `Saison ${season} • Épisode ${episode}${episodeList.length ? ` / ${episodeList[episodeList.length - 1]}` : ""} • ${langLabel(lang)}`
+                  : `Film complet • ${langLabel(lang)}${ownVideo ? ` • ${qualityLabel}` : ""}`}
+              </div>
+            </div>
+          </div>
+
+          <div className="hud-top-actions">
+            {frameMode && languageOptions.length > 1 ? (
+              <div className="popover-wrap">
+                <button type="button" className="glass-pill-btn" onClick={() => setPop(pop === "lang" ? null : "lang")}>
+                  <span>{langLabel(lang)}</span>
+                </button>
+                <div className={`popover-menu down${pop === "lang" ? " open" : ""}`}>
+                  <div className="pop-title">Langue</div>
+                  {languageOptions.map((option) => (
+                    <button
+                      key={option.value}
+                      type="button"
+                      className={`pop-option${lang === option.value ? " selected" : ""}`}
+                      onClick={() => {
+                        setLang(option.value as MoviezLang);
+                        setPop(null);
+                      }}
+                    >
+                      <span>{option.label}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            ) : null}
+            {serverOptions.length > 1 ? (
+              <div className="popover-wrap">
+                <button type="button" className="glass-pill-btn" onClick={() => setPop(pop === "source" ? null : "source")}>
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2">
+                    <rect x="2" y="3" width="20" height="7" rx="2" />
+                    <rect x="2" y="14" width="20" height="7" rx="2" />
+                  </svg>
+                  <span className="hide-sm">{providerOf(server)?.label() ?? "Serveur"}</span>
+                </button>
+                <div className={`popover-menu down${pop === "source" ? " open" : ""}`}>
+                  <div className="pop-title">Serveur</div>
+                  {serverOptions.map((provider) => (
+                    <button
+                      key={provider.id()}
+                      type="button"
+                      className={`pop-option${server === provider.id() ? " selected" : ""}`}
+                      onClick={() => {
+                        setNotice("");
+                        setServer(provider.id() as ServerId);
+                        setPop(null);
+                      }}
+                    >
+                      <span>{provider.label()}</span>
+                    </button>
+                  ))}
+                  {server === "vfstream" && vf.state === "ready" && vf.title ? (
+                    <>
+                      <div className="pop-divider" />
+                      <div className="pop-title">Hébergeur</div>
+                      {vf.title.servers.map((entry, index) => (
+                        <button
+                          key={index}
+                          type="button"
+                          className={`pop-option${vfServer === index ? " selected" : ""}`}
+                          onClick={() => {
+                            setVfServer(index);
+                            setPop(null);
+                          }}
+                        >
+                          <span>{entry.name}</span>
+                          {entry.premium ? <span className="pop-badge">sans pub</span> : null}
+                        </button>
+                      ))}
+                    </>
+                  ) : null}
+                </div>
+              </div>
+            ) : null}
+            {subject.type === "series" ? (
+              <button
+                type="button"
+                className={`glass-pill-btn${drawer ? " is-on" : ""}`}
+                onClick={() => {
+                  setPop(null);
+                  setDrawer((value) => !value);
+                }}
+              >
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2">
+                  <rect x="3" y="4" width="18" height="16" rx="2" />
+                  <path d="M7 8h10M7 12h10M7 16h6" />
+                </svg>
+                <span className="hide-sm">Épisodes</span>
+              </button>
+            ) : null}
+            <button type="button" className="glass-pill-btn" onClick={onClose} aria-label="Fermer le lecteur">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round">
+                <path d="M18 6 6 18M6 6l12 12" />
+              </svg>
+              <span className="hide-sm">Fermer</span>
+            </button>
+          </div>
+        </header>
+
+        <button
+          type="button"
+          className={`skip-intro-pill${introVisible ? " visible" : ""}`}
+          onClick={() => {
+            const target = videoRef.current;
+            if (!target) return;
+            target.currentTime = Math.min(play.duration - 30, 90);
+            say("Introduction passée");
+          }}
+        >
+          Passer l&apos;intro →
+        </button>
+
+        {/* Épisode suivant / saison suivante / fin du film. */}
+        <div className={`upnext-card${upVisible ? " visible" : ""}`} role="dialog" aria-label="Lecture suivante">
+          {nextEpisode ? (
+            <>
+              <div className={`upnext-eyebrow${nextIsSeason ? " season-badge" : ""}`}>
+                {nextIsSeason ? `SAISON SUIVANTE DANS ${Math.max(0, upCount)}s` : `ÉPISODE SUIVANT DANS ${Math.max(0, upCount)}s`}
+              </div>
+              <div className="upnext-title">
+                Saison {nextEpisode.season} • Épisode {nextEpisode.episode}
+              </div>
+              <div className="upnext-sub">
+                {nextIsSeason
+                  ? `Dernier épisode de la Saison ${season} terminé — passage à la Saison ${nextEpisode.season}`
+                  : `${subject.title} — Suite immédiate`}
+              </div>
+              <div className="upnext-progress-bar">
+                <div className="upnext-progress-fill" style={{ width: `${(Math.max(0, upCount) / 10) * 100}%` }} />
+              </div>
+              <div className="upnext-actions">
+                <button type="button" className="btn-upnext-go" onClick={goNext}>
+                  {nextIsSeason ? `▶ Saison ${nextEpisode.season}` : "▶ Épisode suivant"}
+                </button>
+                <button type="button" className="btn-upnext-cancel" onClick={() => setUpDismissed(true)}>
+                  Annuler
+                </button>
+              </div>
+            </>
+          ) : (
+            <>
+              <div className="upnext-eyebrow">{subject.type === "movie" ? "FIN DU FILM" : "FIN DE LA SÉRIE"}</div>
+              <div className="upnext-title">{subject.title}</div>
+              <div className="upnext-sub">Lecture terminée — souhaitez-vous revoir depuis le début ?</div>
+              <div className="upnext-progress-bar">
+                <div className="upnext-progress-fill" style={{ width: "100%" }} />
+              </div>
+              <div className="upnext-actions">
+                <button
+                  type="button"
+                  className="btn-upnext-go"
+                  onClick={() => {
+                    const target = videoRef.current;
+                    if (!target) return;
+                    target.currentTime = 0;
+                    target.play().catch(() => setBlocked(true));
+                    setUpDismissed(true);
+                  }}
+                >
+                  ↺ Revoir
+                </button>
+                <button type="button" className="btn-upnext-cancel" onClick={() => setUpDismissed(true)}>
+                  Annuler
+                </button>
+              </div>
+            </>
+          )}
+        </div>
+
+        <div className={`player-toast${toast ? " show" : ""}`}>{toast}</div>
+
+        {/* Saisons & épisodes : la vraie liste (épisodes sortis seulement). */}
+        {subject.type === "series" ? (
+          <aside className={`episodes-drawer${drawer ? " open" : ""}`} aria-label="Liste des saisons et épisodes">
+            <div className="drawer-head">
+              <div style={{ fontSize: "1.05rem", fontWeight: 700 }}>Saisons &amp; Épisodes</div>
+              <button type="button" className="ctrl-btn" aria-label="Fermer" onClick={() => setDrawer(false)}>
+                ✕
+              </button>
+            </div>
+            <div className="drawer-seasons">
+              {seasonList.map((value) => (
+                <button
+                  key={value}
+                  type="button"
+                  className={`season-tab${value === drawerSeason ? " active" : ""}`}
+                  onClick={() => setDrawerSeason(value)}
+                >
+                  Saison {value}
+                </button>
+              ))}
+            </div>
+            <div className="drawer-ep-list">
+              {(() => {
+                const list = episodesOf(drawerSeason);
+                return list.map((value, index) => {
+                  const current = drawerSeason === season && value === episode;
+                  return (
+                    <button
+                      key={value}
+                      type="button"
+                      className={`drawer-ep-item${current ? " current" : ""}`}
+                      onClick={() => {
+                        setSeason(drawerSeason);
+                        setEpisode(value);
+                        setDrawer(false);
+                        say(`Lecture : S${drawerSeason} • Épisode ${value}`);
+                      }}
+                    >
+                      <div>
+                        <div style={{ fontSize: "0.88rem", fontWeight: 700 }}>
+                          Épisode {value}
+                          {index === list.length - 1 ? " • Final de saison" : ""}
+                        </div>
+                        <div style={{ fontSize: "0.74rem", color: "var(--text-secondary)" }}>
+                          S{drawerSeason} Ép.{value}
+                          {current && play.duration ? ` • ${fmt(play.duration)}` : ""}
+                        </div>
+                      </div>
+                      <span className="pop-badge" style={current ? { background: "#e50914", color: "#fff" } : undefined}>
+                        {current ? "En cours" : "▶"}
+                      </span>
+                    </button>
+                  );
+                });
+              })()}
+            </div>
+          </aside>
+        ) : null}
+
+        {/* Barre du bas (seulement quand c'est notre propre vidéo). */}
+        {ownVideo ? (
+          <footer className="hud-bottom">
+            <div
+              ref={timelineRef}
+              className={`timeline-wrap${scrubbing ? " dragging" : ""}`}
+              onPointerDown={(event) => {
+                setScrubbing(true);
+                event.currentTarget.setPointerCapture(event.pointerId);
+                seekToRatio(ratioAt(event.clientX));
+              }}
+              onPointerMove={(event) => {
+                const ratio = ratioAt(event.clientX);
+                setHover(ratio);
+                if (scrubbing) seekToRatio(ratio);
+              }}
+              onPointerUp={(event) => {
+                if (!scrubbing) return;
+                setScrubbing(false);
+                event.currentTarget.releasePointerCapture(event.pointerId);
+              }}
+              onPointerLeave={() => setHover(null)}
+            >
+              <div className="timeline-tooltip" style={{ left: `${(hover ?? pct / 100) * 100}%` }}>
+                {fmt((hover ?? pct / 100) * play.duration)}
+              </div>
+              <div className="timeline-track">
+                <div className="timeline-buffered" style={{ width: `${bufPct}%` }} />
+                <div className="timeline-fill" style={{ width: `${pct}%` }} />
+                <div className="timeline-thumb" style={{ left: `${pct}%` }} />
+              </div>
+            </div>
+
+            <div className="controls-row">
+              <div className="controls-left">
+                <button
+                  type="button"
+                  className="ctrl-btn mfp-play-btn"
+                  title="Lecture / Pause (Espace)"
+                  aria-label={play.playing ? "Pause" : "Lecture"}
+                  onClick={toggleFx}
+                >
+                  {play.playing ? ICON_PAUSE : ICON_PLAY}
+                </button>
+                <button type="button" className="ctrl-btn" title="Reculer de 10 secondes (←)" aria-label="Reculer de 10 secondes" onClick={() => seekFx(-10)}>
+                  <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                    <path d="M3 12a9 9 0 1 0 3-6.7L3 8" />
+                    <path d="M3 3v5h5" />
+                    <text x="12" y="15.2" textAnchor="middle" fill="currentColor" stroke="none" fontSize="7.2" fontWeight="800" fontFamily="Outfit, sans-serif">
+                      10
+                    </text>
+                  </svg>
+                </button>
+                <button type="button" className="ctrl-btn" title="Avancer de 10 secondes (→)" aria-label="Avancer de 10 secondes" onClick={() => seekFx(10)}>
+                  <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                    <path d="M21 12a9 9 0 1 1-3-6.7L21 8" />
+                    <path d="M21 3v5h-5" />
+                    <text x="12" y="15.2" textAnchor="middle" fill="currentColor" stroke="none" fontSize="7.2" fontWeight="800" fontFamily="Outfit, sans-serif">
+                      10
+                    </text>
+                  </svg>
+                </button>
+
+                <div className="volume-group">
+                  <button
+                    type="button"
+                    className="ctrl-btn"
+                    title="Muet (M)"
+                    aria-label={play.muted ? "Activer le son" : "Couper le son"}
+                    onClick={() => {
+                      toggleMute();
+                      say(play.muted ? `Volume : ${Math.round(play.volume * 100)}%` : "Son coupé");
+                    }}
+                  >
+                    {volumeLevel === 0 ? (
+                      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                        <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
+                        <line x1="23" y1="9" x2="17" y2="15" />
+                        <line x1="17" y1="9" x2="23" y2="15" />
+                      </svg>
+                    ) : volumeLevel < 45 ? (
+                      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                        <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
+                        <path d="M15.54 8.46a5 5 0 0 1 0 7.07" />
+                      </svg>
+                    ) : (
+                      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                        <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
+                        <path d="M15.54 8.46a5 5 0 0 1 0 7.07" />
+                        <path d="M19.07 4.93a10 10 0 0 1 0 14.14" />
+                      </svg>
+                    )}
+                  </button>
+                  {/* iOS ignore le volume d'une vidéo (touches physiques seulement). */}
+                  {ios ? null : (
+                    <div className="volume-slider-wrap">
+                      <input
+                        type="range"
+                        className="volume-range"
+                        min={0}
+                        max={100}
+                        value={volumeLevel}
+                        aria-label="Niveau du volume"
+                        onChange={(event) => setVolume(Number(event.target.value) / 100)}
+                      />
+                      <span className="volume-pct">{volumeLevel}%</span>
+                    </div>
+                  )}
+                </div>
+
+                <div className="time-display" title="Cliquer pour basculer temps total / restant" onClick={() => setRemaining((value) => !value)}>
+                  <span>{fmt(play.current)}</span>{" "}
+                  <span className="muted-dur">
+                    / <span>{remaining ? `-${fmt(Math.max(0, play.duration - play.current))}` : fmt(play.duration)}</span>
+                  </span>
+                </div>
+              </div>
+
+              <div className="controls-right">
+                {subject.type === "series" && nextEpisode ? (
+                  <button type="button" className={`ctrl-btn-wide${nextIsSeason ? " season-mode" : ""}`} onClick={goNext}>
+                    <span className="wide-label">{nextIsSeason ? `Saison ${nextEpisode.season}` : "Ép. suivant"}</span>
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor">
+                      <path d="M5 4l10 8-10 8V4zm12 0h2v16h-2V4z" />
+                    </svg>
+                  </button>
+                ) : null}
+
+                {/* Audio & sous-titres */}
+                <div className="popover-wrap">
+                  <button
+                    type="button"
+                    className={`ctrl-btn${sub !== "off" ? " active-feature" : ""}`}
+                    title="Audio & Sous-titres"
+                    aria-label="Audio et Sous-titres"
+                    onClick={() => setPop(pop === "subs" ? null : "subs")}
+                  >
+                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                      <rect x="2" y="5" width="20" height="14" rx="2" />
+                      <path d="M7 15h4M13 15h4M7 11h2M11 11h6" />
+                    </svg>
+                  </button>
+                  <div className={`popover-menu wide${pop === "subs" ? " open" : ""}`}>
+                    <div className="two-col-pop">
+                      <div>
+                        <div className="pop-title">Audio</div>
+                        {languageOptions.map((option) => (
+                          <button
+                            key={option.value}
+                            type="button"
+                            className={`pop-option${lang === option.value ? " selected" : ""}`}
+                            disabled={server !== "moviez" && !isSama}
+                            onClick={() => {
+                              setLang(option.value as MoviezLang);
+                              say(`Audio : ${option.label}`);
+                            }}
+                          >
+                            <span>{option.label}</span>
+                          </button>
+                        ))}
+                      </div>
+                      <div>
+                        <div className="pop-title">Sous-titres</div>
+                        {(
+                          [
+                            ["off", "Désactivés"],
+                            ["fr", "Français"],
+                            ["en", "Anglais"],
+                          ] as const
+                        ).map(([value, label]) => (
+                          <button
+                            key={value}
+                            type="button"
+                            className={`pop-option${sub === value ? " selected" : ""}`}
+                            onClick={() => {
+                              setSub(value);
+                              say(value === "off" ? "Sous-titres désactivés" : `Sous-titres : ${label}`);
+                            }}
+                          >
+                            <span>{label}</span>
+                            {value !== "off" ? <span className="pop-badge">VTT</span> : null}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Qualité & vitesse */}
+                <div className="popover-wrap">
+                  <button
+                    type="button"
+                    className="ctrl-btn"
+                    title="Qualité vidéo & Vitesse"
+                    aria-label="Qualité vidéo"
+                    onClick={() => setPop(pop === "quality" ? null : "quality")}
+                  >
+                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                      <circle cx="12" cy="12" r="3" />
+                      <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+                    </svg>
+                  </button>
+                  <div className={`popover-menu${pop === "quality" ? " open" : ""}`}>
+                    <div className="pop-title">Qualité vidéo</div>
+                    {levels.length > 1 ? (
+                      <>
+                        {levels
+                          .map((value, index) => ({ value, index }))
+                          .sort((a, b) => b.value - a.value)
+                          .map(({ value, index }) => (
+                            <button
+                              key={index}
+                              type="button"
+                              className={`pop-option${level === index ? " selected" : ""}`}
+                              onClick={() => {
+                                pickLevel(index);
+                                say(`Qualité : ${value}p`);
+                              }}
+                            >
+                              <span>{value >= 2160 ? "4K Ultra HD" : value >= 1080 ? "Full HD" : value >= 720 ? "HD Standard" : "SD"}</span>
+                              <span className="pop-badge">{value}p</span>
+                            </button>
+                          ))}
+                        <button
+                          type="button"
+                          className={`pop-option${level < 0 ? " selected" : ""}`}
+                          onClick={() => {
+                            pickLevel(-1);
+                            say("Qualité : Auto");
+                          }}
+                        >
+                          <span>Auto (Adaptatif)</span>
+                          <span className="pop-badge">SMART</span>
+                        </button>
+                      </>
+                    ) : (
+                      <>
+                        <button type="button" className="pop-option selected" disabled>
+                          <span>Qualité de la source</span>
+                          <span className="pop-badge">{height ? `${height}p` : "Auto"}</span>
+                        </button>
+                        <p className="pop-note">Cette source ne propose qu&apos;une seule qualité pour ce titre.</p>
+                      </>
+                    )}
+                    <div className="pop-divider" />
+                    <div className="pop-title">Vitesse de lecture</div>
+                    <div className="speed-row">
+                      {[0.75, 1, 1.25, 1.5, 2].map((value) => (
+                        <button
+                          key={value}
+                          type="button"
+                          className={`speed-chip${speed === value ? " selected" : ""}`}
+                          onClick={() => {
+                            setSpeed(value);
+                            say(`Vitesse : ${value}x`);
+                          }}
+                        >
+                          {value}x
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Cast : les vraies routes disponibles sur cet appareil. */}
+                <div className="popover-wrap">
+                  <button
+                    type="button"
+                    className={`ctrl-btn${castDevice ? " active-feature" : ""}`}
+                    title="Caster sur un écran"
+                    aria-label="Caster"
+                    onClick={() => setPop(pop === "cast" ? null : "cast")}
+                  >
+                    {castIcon(20)}
+                  </button>
+                  <div className={`popover-menu${pop === "cast" ? " open" : ""}`}>
+                    <div className="pop-title">Diffuser sur un appareil</div>
+                    {canGoogleCast ? (
+                      <button
+                        type="button"
+                        className={`pop-option${castDevice ? " selected" : ""}`}
+                        onClick={() => {
+                          setPop(null);
+                          if (!castDevice) startCast();
+                        }}
+                      >
+                        <span>{castDevice ?? "Chromecast / Google TV"}</span>
+                        <span className="pop-badge">Cast</span>
+                      </button>
+                    ) : null}
+                    {ios ? (
+                      <button type="button" className="pop-option" onClick={openInVlc}>
+                        <span>Chromecast (via l&apos;app VLC)</span>
+                        <span className="pop-badge">VLC</span>
+                      </button>
+                    ) : null}
+                    {canAirPlay ? (
+                      <button
+                        type="button"
+                        className="pop-option"
+                        onClick={() => {
+                          setPop(null);
+                          openAirPlay();
+                        }}
+                      >
+                        <span>Apple TV / TV AirPlay</span>
+                        <span className="pop-badge">AirPlay</span>
+                      </button>
+                    ) : null}
+                    {canRemote ? (
+                      <button
+                        type="button"
+                        className="pop-option"
+                        onClick={() => {
+                          setPop(null);
+                          video?.remote?.prompt?.().catch(() => {});
+                        }}
+                      >
+                        <span>Écran à proximité</span>
+                        <span className="pop-badge">TV</span>
+                      </button>
+                    ) : null}
+                    <button
+                      type="button"
+                      className={`pop-option${castDevice ? "" : " selected"}`}
+                      onClick={() => {
+                        setPop(null);
+                        if (castDevice) startCast();
+                      }}
+                    >
+                      <span>Cet écran (Local)</span>
+                    </button>
+                    {!canGoogleCast && !canAirPlay && !canRemote && !ios ? (
+                      <p className="pop-note">Ce navigateur ne sait pas caster : ouvre MetalFlix dans Chrome, Edge ou Safari.</p>
+                    ) : null}
+                    {ios ? (
+                      <p className="pop-note">
+                        {vlcMissing ? "VLC n'est pas installé sur cet iPhone. " : ""}
+                        <a href="https://apps.apple.com/app/vlc-media-player/id650377962" target="_blank" rel="noreferrer">
+                          Installer VLC (gratuit)
+                        </a>{" "}
+                        ·{" "}
+                        <button type="button" onClick={copyStream}>
+                          {castCopied ? "Lien copié ✓" : "Copier le lien du flux"}
+                        </button>
+                      </p>
+                    ) : null}
+                  </div>
+                </div>
+
+                {canFullscreen ? (
+                  <button type="button" className="ctrl-btn" title="Plein écran (F)" aria-label="Plein écran" onClick={toggleFullscreen}>
+                    {fullscreen ? (
+                      <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+                        <path d="M8 3v3a2 2 0 0 1-2 2H3m18 0h-3a2 2 0 0 1-2-2V3m0 18v-3a2 2 0 0 1 2-2h3M3 16h3a2 2 0 0 1 2 2v3" />
+                      </svg>
+                    ) : (
+                      <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+                        <path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3" />
+                      </svg>
+                    )}
+                  </button>
+                ) : null}
+              </div>
+            </div>
+          </footer>
         ) : null}
       </div>
-
-      <footer className="mf-play__bar">
-        {/* Same drawn menus as the header filters: the native pickers drew a
-            grey Windows list with a blue bar over the film. */}
-        {subject.type === "series" && (
-          <div className="mf-play__pick">
-            <Dropdown
-              label="Saison"
-              value={String(season)}
-              options={seasonList.map((value) => ({ value: String(value), label: `Saison ${value}` }))}
-              onChange={(value) => {
-                const next = Number(value);
-                setSeason(next);
-                setEpisode(episodesOf(next)[0] ?? 1);
-              }}
-            />
-          </div>
-        )}
-        {subject.type === "series" && (
-          <div className="mf-play__pick">
-            <Dropdown
-              label="Épisode"
-              value={String(episode)}
-              options={episodeList.map((value) => ({ value: String(value), label: `Épisode ${value}` }))}
-              onChange={(value) => setEpisode(Number(value))}
-            />
-          </div>
-        )}
-        {server === "moviez" ? (
-          <div className="mf-play__pick">
-            <Dropdown
-              label="Langue"
-              value={lang}
-              options={languageOptions}
-              onChange={(value) => setLang(value as MoviezLang)}
-            />
-          </div>
-        ) : null}
-
-        {/* Les serveurs viennent du registre : ordre, libellés exacts et feature
-            flag au même endroit. MetalFlix-2 n'apparaît que si Zagziv le tient. */}
-        {subject.type === "movie" && !isSama ? (
-          <div className="mf-play__pick">
-            <Dropdown
-              label="Serveur"
-              value={server}
-              options={SERVERS.filter(
-                (provider) =>
-                  provider.enabled() &&
-                  provider.supports({ ...subject, type: subject.type }) &&
-                  (provider.id() !== "metalflix2" || mf2Support || server === "metalflix2"),
-              ).map((provider) => ({ value: provider.id(), label: provider.label() }))}
-              onChange={(value) => {
-                setNotice("");
-                setServer(value as ServerId);
-              }}
-            />
-          </div>
-        ) : null}
-        {server === "vfstream" && vf.state === "ready" && vf.title ? (
-          <div className="mf-play__pick">
-            <Dropdown
-              label="Hébergeur"
-              value={String(vfServer)}
-              options={vf.title.servers.map((entry, index) => ({
-                value: String(index),
-                label: `${entry.name}${entry.premium ? " · sans pub" : ""}`,
-                compact: entry.name,
-              }))}
-              onChange={(value) => setVfServer(Number(value))}
-            />
-          </div>
-        ) : null}
-
-        {subject.type === "series" && nextEpisode ? (
-          <button type="button" className="mf-btn mf-play__next" onClick={goNext}>
-            <SkipForward size={16} /> Épisode suivant
-          </button>
-        ) : null}
-
-        <p className="mf-play__hint">
-          {isSama
-            ? "Flux Anime-Sama"
-            : server === "vfstream"
-              ? "Serveur VFStream"
-              : server === "metalflix2"
-                ? "Serveur MetalFlix-2"
-                : "Lecteur MetalFlix"}
-          <span className="mf-dot" />
-          {server === "vfstream"
-            ? vf.state === "ready"
-              ? "Lecture prête"
-              : vf.state === "loading"
-                ? "Connexion…"
-                : "Indisponible"
-            : server === "metalflix2"
-              ? mf2.state === "ready"
-                ? `Lecture prête · ${mf2.result?.host ?? ""}`.trim()
-                : mf2.state === "loading"
-                  ? "Résolution…"
-                  : "Indisponible"
-              : status === "loading"
-                ? "Connexion…"
-                : status === "ready" && reachable !== false
-                  ? "Lecture prête"
-                  : "Indisponible"}
-        </p>
-        {notice ? <p className="mf-play__note">{notice}</p> : null}
-      </footer>
     </div>
   );
 

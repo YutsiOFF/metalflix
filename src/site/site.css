@@ -2364,3 +2364,6 @@ body {
 .mf-modal { z-index: 2000 !important; }
 /* Bandeau : le doigt fait défiler la page verticalement, l'horizontal change de titre. */
 .hero-section { touch-action: pan-y; }
+
+/* Pastilles de la fiche : vides = aucune place prise au-dessus du titre. */
+#modal-badges:empty { display: none; }

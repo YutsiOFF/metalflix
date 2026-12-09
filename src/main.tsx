@@ -6,6 +6,7 @@ import "./styles.css";
 import "./theme-clean.css";
 import "./skin.css";
 import "./site/site.css";
+import "./site/player.css";
 // Télécommande avant le site : il s'y enregistre au démarrage.
 import { initTv } from "./lib/tv";
 // Le lecteur doit être prêt à recevoir les demandes du site.

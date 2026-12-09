@@ -8,11 +8,15 @@ interface SiteItem {
   title: string;
   poster_path?: string | null;
   release_date?: string;
+  overview?: string;
+  vote_average?: number;
 }
 
 interface OpenRequest {
   item: SiteItem;
   anime?: boolean;
+  /** Logo officiel du titre (TMDB), pour l'écran de pause. */
+  logo?: string | null;
   initial?: { season: number; episode: number; progress?: number; seconds?: number };
 }
 
@@ -61,7 +65,7 @@ export default function PlayerHost() {
   }, []);
 
   if (!request) return null;
-  const { item, anime, initial } = request;
+  const { item, anime, initial, logo } = request;
   const site = (window as Win).__mfSite;
   const series = item.media_type === "tv";
   const subject: PlaySubject = {
@@ -72,6 +76,9 @@ export default function PlayerHost() {
     year: Number((item.release_date ?? "").slice(0, 4)) || null,
     anime: Boolean(anime),
     category: anime ? "anime" : series ? "serie" : "film",
+    overview: item.overview || undefined,
+    logo: logo || undefined,
+    rating: item.vote_average || undefined,
   };
 
   return (
