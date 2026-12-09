@@ -31,6 +31,9 @@ export function isTv(): boolean {
 }
 
 /** L'appli et les pages qui veulent savoir si l'on est dans l'appli TV elle-même. */
+// Posée tout de suite : le site (chargé juste après) s'en sert pour alléger l'affichage.
+if (typeof document !== "undefined" && isTv()) document.documentElement.classList.add("is-tv");
+
 export function isTvApp(): boolean {
   return /MetalFlixTV/.test(navigator.userAgent);
 }
@@ -128,11 +131,12 @@ function firstOnScreen(list: HTMLElement[]): HTMLElement | null {
   return pool[0] ?? null;
 }
 
-function focusEl(el: HTMLElement, dir: Dir | null) {
+function focusEl(el: HTMLElement, dir: Dir | null, fast = false) {
   el.focus({ preventScroll: true });
   const vertical = dir === "up" || dir === "down" || dir === null;
   try {
-    el.scrollIntoView({ behavior: "smooth", block: vertical ? "center" : "nearest", inline: "nearest" });
+    // Flèche maintenue : on suit sans animation, sinon la page traîne derrière.
+    el.scrollIntoView({ behavior: fast ? "auto" : "smooth", block: vertical ? "center" : "nearest", inline: "nearest" });
   } catch {
     el.scrollIntoView(false);
   }
@@ -171,7 +175,7 @@ function onKey(event: KeyboardEvent) {
   const target = from ? nextIn(dir, from, list) : firstOnScreen(list);
   event.preventDefault();
   if (target) {
-    focusEl(target, dir);
+    focusEl(target, dir, event.repeat);
   } else if (dir === "up" || dir === "down") {
     // Plus rien à sélectionner : on fait défiler (texte d'une fiche, bas de page…).
     const step = (dir === "down" ? 1 : -1) * Math.round(window.innerHeight * 0.4);
@@ -181,8 +185,9 @@ function onKey(event: KeyboardEvent) {
       if (/(auto|scroll)/.test(style.overflowY) && box.scrollHeight > box.clientHeight + 4) break;
       box = box.parentElement;
     }
-    if (box && box !== document.body) box.scrollBy({ top: step, behavior: "smooth" });
-    else window.scrollBy({ top: step, behavior: "smooth" });
+    const behavior: ScrollBehavior = event.repeat ? "auto" : "smooth";
+    if (box && box !== document.body) box.scrollBy({ top: step, behavior });
+    else window.scrollBy({ top: step, behavior });
   }
 }
 
@@ -248,6 +253,10 @@ export function initTv(): void {
       if (now === lastScope) return;
       lastScope = now;
       const active = document.activeElement;
+      if (now !== document && (now as HTMLElement).querySelector?.(".mfp")) {
+        if (active instanceof HTMLElement) active.blur();
+        return;
+      }
       if (now !== document && active && (now as HTMLElement).contains(active)) return;
       // Retour à la page : on retrouve l'affiche d'où l'on venait.
       if (now === document && lastPageFocus?.isConnected && visible(lastPageFocus)) {
@@ -257,7 +266,13 @@ export function initTv(): void {
       const first = firstOnScreen(candidates());
       if (first) first.focus({ preventScroll: true });
     }, 120);
-  }).observe(document.body, { childList: true, subtree: true });
+  }).observe(document.body, {
+    childList: true,
+    subtree: true,
+    // Le site ouvre et ferme ses fenêtres en changeant une classe (.open).
+    attributes: true,
+    attributeFilter: ["class", "style", "hidden"],
+  });
 
   let lastPageFocus: HTMLElement | null = null;
   document.addEventListener("focusin", (event) => {

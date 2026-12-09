@@ -13,6 +13,8 @@
       const IMG_BACKDROP = 'https://image.tmdb.org/t/p/w1280';
       const IMG_STILL = 'https://image.tmdb.org/t/p/w400';
       const TODAY_ISO = new Date().toISOString().slice(0, 10);
+      // Appli télé : images plus légères, pas d'intro (les décodeurs sont peu puissants).
+      const IS_TV = document.documentElement.classList.contains('is-tv');
 
       function isReleased(item) {
         if (!item) return false;
@@ -466,6 +468,16 @@
         return card;
       }
 
+      // Une ligne cliquable devient sélectionnable (télécommande, clavier) et OK la lance.
+      function makePressable(el, label) {
+        el.tabIndex = 0;
+        el.setAttribute('role', 'button');
+        if (label) el.setAttribute('aria-label', label);
+        el.addEventListener('keydown', (e) => {
+          if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); el.click(); }
+        });
+      }
+
       function escapeHtml(str) {
         return String(str || '').replace(/[&<>"']/g, s => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[s]));
       }
@@ -511,7 +523,7 @@
         heroItems.forEach((item, idx) => {
           const img = document.createElement('img');
           img.className = `hero-backdrop ${idx === 0 ? 'active' : ''}`;
-          img.src = `https://image.tmdb.org/t/p/original${item.backdrop_path}`;
+          img.src = `https://image.tmdb.org/t/p/${IS_TV ? 'w1280' : 'original'}${item.backdrop_path}`;
           img.alt = item.title || item.name;
           bgWrap.appendChild(img);
 
@@ -1744,6 +1756,7 @@
                   </div>
                 `;
                 row.addEventListener('click', () => startPlayer(`S${num} • Ép.${ep.episode_number}`, num, ep.episode_number));
+                makePressable(row, `Épisode ${ep.episode_number}`);
                 epListEl.appendChild(row);
               });
             };
@@ -1951,6 +1964,7 @@
             </div>
           `;
           row.addEventListener('click', () => openDetailModal(film.id, 'movie', false));
+          makePressable(row, film.title);
           listEl.appendChild(row);
         });
       }
@@ -2575,7 +2589,8 @@
       }
 
       async function boot() {
-        playIntro();
+        if (IS_TV) finishIntroImmediate();
+        else playIntro();
 
         setupCarouselsAndObservers();
         initEvents();

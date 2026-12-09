@@ -2367,3 +2367,63 @@ body {
 
 /* Pastilles de la fiche : vides = aucune place prise au-dessus du titre. */
 #modal-badges:empty { display: none; }
+
+/* ============================================================
+   FICHE : le titre n'est plus jamais coupé
+   L'image du haut grandit avec son contenu (logo + boutons) au lieu de
+   le rogner quand l'écran est petit.
+   ============================================================ */
+.modal-hero {
+  aspect-ratio: auto;
+  max-height: none;
+  min-height: max(240px, min(460px, 50vw));
+  display: flex;
+  align-items: flex-end;
+}
+.modal-hero img#modal-backdrop-img,
+.modal-hero iframe {
+  position: absolute;
+  inset: 0;
+}
+.modal-hero-grad { z-index: 1; }
+.modal-hero-title-wrap {
+  position: relative;
+  left: auto;
+  right: auto;
+  bottom: auto;
+  width: 100%;
+  padding: 84px clamp(18px, 3vw, 34px) 22px;
+}
+.modal-title-logo { max-width: min(360px, 70vw); }
+
+/* ============================================================
+   MODE TÉLÉ (appli MetalFlix TV) : fluide comme une appli de streaming
+   Les décodeurs ont peu de puissance : on coupe les effets coûteux
+   (flous, filtres, longues animations) et on garde des mouvements courts.
+   ============================================================ */
+html.is-tv { scroll-behavior: auto; }
+html.is-tv *, html.is-tv *::before, html.is-tv *::after {
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+}
+html.is-tv .dof-dimmed { filter: none !important; opacity: 1 !important; }
+html.is-tv #intro-splash { display: none !important; }
+html.is-tv #home-view, html.is-tv #home-view.pixel-blur-under { filter: none !important; transform: none !important; transition: none !important; }
+html.is-tv .row-section { opacity: 1 !important; transform: none !important; transition: none !important; }
+html.is-tv .hero-backdrop { transform: none !important; transition: opacity 0.5s ease !important; }
+html.is-tv .hero-content, html.is-tv .detail-modal, html.is-tv .subview-panel { animation: none !important; }
+html.is-tv .modal-backdrop { background: rgba(0, 0, 0, 0.92); }
+html.is-tv .card-poster, html.is-tv .saga-card img, html.is-tv .brand-wordmark, html.is-tv .studio-svg, html.is-tv .studio-logo-img { transition: none !important; filter: none; }
+html.is-tv .media-card, html.is-tv .top10-card, html.is-tv .saga-card, html.is-tv .studio-tile {
+  transition: transform 0.16s ease-out !important;
+  will-change: auto;
+}
+/* Sélection à la télécommande : la carte grossit et affiche son titre, comme Netflix. */
+html.is-tv .media-card:focus { transform: scale(1.1); z-index: 30; border-color: #fff; }
+html.is-tv .media-card:focus .card-hover-overlay,
+html.is-tv .media-card:focus .card-top-badges { opacity: 1; transform: none; }
+html.is-tv .top10-card:focus, html.is-tv .saga-card:focus, html.is-tv .studio-tile:focus { transform: scale(1.08); z-index: 30; }
+html.is-tv .episode-row:focus { background: rgba(255, 255, 255, 0.1); border-color: #fff; }
+/* Le contour du mode télé est déjà sur la carte : pas besoin d'en rajouter. */
+html.is-tv .carousel-arrow { display: none !important; }
+html.is-tv .cards-track { scroll-snap-type: none; }
