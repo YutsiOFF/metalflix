@@ -35,6 +35,9 @@ export function isTvApp(): boolean {
   return /MetalFlixTV/.test(navigator.userAgent);
 }
 
+/** Les affiches : OK les ouvre, leurs petits boutons (lecture, ma liste) sont aussi dans la fiche. */
+const CARDS = ".mx-card, .mx-saga-card, .media-card, .top10-card, .saga-card";
+
 const FOCUSABLE =
   'a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
@@ -62,7 +65,7 @@ function candidates(): HTMLElement[] {
       visible(el) &&
       !el.classList.contains("mf-modal__backdrop") &&
       // Les petits boutons dans une affiche (watchlist…) : la fiche les a aussi.
-      (el.matches(".mx-card, .mx-saga-card") || !el.closest(".mx-card, .mx-saga-card")),
+      (el.matches(CARDS) || !el.closest(CARDS)),
   );
 }
 
@@ -110,7 +113,7 @@ function nextIn(dir: Dir, from: HTMLElement, list: HTMLElement[]): HTMLElement |
 
 /** Point de départ : « Lecture » de l'accueil ou de la fiche, sinon le premier visible en haut à gauche. */
 function firstOnScreen(list: HTMLElement[]): HTMLElement | null {
-  const start = list.find((el) => el.matches(".mx-btn-play, .mf-detail__play, [data-tv-start]"));
+  const start = list.find((el) => el.matches(".mx-btn-play, .mf-detail__play, [data-tv-start], .detail-modal .btn-primary"));
   if (start) return start;
   const onScreen = list.filter((el) => {
     const r = el.getBoundingClientRect();
@@ -189,6 +192,8 @@ let appBack: AppBack | null = null;
 export function setAppBack(handler: AppBack | null) {
   appBack = handler;
 }
+// Le site (src/site/site.js, sans import) s'enregistre par cette porte.
+(window as Window & { __mfSetAppBack?: typeof setAppBack }).__mfSetAppBack = setAppBack;
 
 function escape(): void {
   const init = { key: "Escape", code: "Escape", keyCode: 27, which: 27, bubbles: true, cancelable: true } as KeyboardEventInit;

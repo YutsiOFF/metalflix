@@ -1,18 +1,24 @@
 import React from "react";
 import ReactDOM from "react-dom/client";
-import "argentui/styles.css";
+// Les feuilles du lecteur d'abord, celle du site en dernier : le design du
+// site gagne partout, le lecteur garde son habillage (classes .mf-*).
 import "./styles.css";
 import "./theme-clean.css";
 import "./skin.css";
-import App from "./App";
+import "./site/site.css";
+// Télécommande avant le site : il s'y enregistre au démarrage.
 import { initTv } from "./lib/tv";
+// Le lecteur doit être prêt à recevoir les demandes du site.
+import PlayerHost from "./site/PlayerHost";
+// Le site lui-même (logique de la maquette, TMDB en direct).
+import "./site/site.js";
 
 // Télé (appli MetalFlix TV, navigateur de télé ou ?tv=1) : mode télécommande.
 initTv();
 
-ReactDOM.createRoot(document.getElementById("root")!).render(
+ReactDOM.createRoot(document.getElementById("mf-player-root")!).render(
   <React.StrictMode>
-    <App />
+    <PlayerHost />
   </React.StrictMode>,
 );
 

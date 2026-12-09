@@ -1,437 +1,614 @@
-<!doctype html>
+<!DOCTYPE html>
 <html lang="fr">
-  <head>
-    <meta charset="UTF-8" />
-    <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
-    <link rel="manifest" href="./manifest.webmanifest" />
-    <link rel="apple-touch-icon" href="./icons/apple-touch-icon.png" />
-    <meta name="mobile-web-app-capable" content="yes" />
-    <meta name="apple-mobile-web-app-capable" content="yes" />
-    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-    <meta name="apple-mobile-web-app-title" content="MetalFlix" />
-    <meta
-      name="viewport"
-      content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover"
-    />
-    <meta name="theme-color" content="#121214" />
-    <!-- The CDN behind the player answers a foreign Referer with a promo reel
-         instead of the film: sending none is what keeps the real stream. -->
-    <meta name="referrer" content="no-referrer" />
-    <title>MetalFlix — films, séries et animes</title>
-    <meta
-      name="description"
-      content="MetalFlix : films, séries et animes, bandeau à la une, carrousels et lecteur sans publicité. Interface inspirée de dx.bi."
-    />
-    <link rel="preconnect" href="https://fonts.googleapis.com" />
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link
-      href="https://fonts.googleapis.com/css2?family=Bebas+Neue&family=Inter:wght@400;500;600;700;800&display=swap"
-      rel="stylesheet"
-    />
-    <link rel="preconnect" href="https://image.tmdb.org" />
-    <link rel="preconnect" href="https://api.moviez.ac" />
-    <meta property="og:title" content="MetalFlix" />
-    <meta property="og:description" content="Films, séries et animes — carrousels façon Netflix, lecteur sans publicité." />
-    <meta property="og:type" content="website" />
-    <style>
-      /* Painted before the bundle loads, so a TV never shows a white page. */
-      html,
-      body {
-        margin: 0;
-        background: #08090b;
-        color: #f3f4f6;
-      }
-      /* The layout is built for the phone width, so pinching out only ever
-         left the page floating inside a white frame. Panning stays free. */
-      html {
-        touch-action: pan-x pan-y;
-        -webkit-text-size-adjust: 100%;
-        text-size-adjust: 100%;
-      }
-      /* touch-action is not inherited: the page itself has to opt out too, or
-         a double tap on any block still zooms in. */
-      body {
-        touch-action: pan-x pan-y;
-      }
-      .mf-boot {
-        min-height: 100vh;
-        display: grid;
-        place-items: center;
-        font-family: Inter, system-ui, sans-serif;
-        font-size: 14px;
-        letter-spacing: 0.16em;
-        text-transform: uppercase;
-        color: #8a8a96;
-      }
-      .mf-boot strong {
-        color: #e50914;
-        font-weight: 700;
-      }
-    </style>
-    <script>
-      // iOS Safari ignores user-scalable=no, so pinch zoom is also stopped at
-      // the event level. Scrolling, tapping and video controls stay untouched.
-      (function () {
-        ["gesturestart", "gesturechange", "gestureend"].forEach(function (type) {
-          document.addEventListener(
-            type,
-            function (event) {
-              event.preventDefault();
-            },
-            { passive: false },
-          );
-        });
-        document.addEventListener(
-          "touchmove",
-          function (event) {
-            if (event.touches.length > 1) event.preventDefault();
-          },
-          { passive: false },
-        );
-      })();
-    </script>
-    <style>
-    /* Écran de lancement : repris tel quel de la maquette, hors de React,
-       pour qu'il s'affiche dès la première peinture et ne bouge pas. */
-    :root {
-      --brand-red: #e50914;
-      --ease-cinematic: cubic-bezier(0.16, 1, 0.3, 1);
-      --ease-spring: cubic-bezier(0.22, 1, 0.36, 1);
-      --ease-pop: cubic-bezier(0.34, 1.56, 0.64, 1);
-    }
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#06070b" />
+  <!-- Le CDN du lecteur renvoie une bande-annonce promo à un Referer étranger :
+       sans Referer, c'est le vrai film qui arrive. -->
+  <meta name="referrer" content="no-referrer" />
+  <title>METALFLIX — Streaming Cinéma, Séries, Animés & Sagas</title>
+  <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
+  <link rel="manifest" href="./manifest.webmanifest" />
+  <link rel="apple-touch-icon" href="./icons/apple-touch-icon.png" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="MetalFlix" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link rel="preconnect" href="https://image.tmdb.org" />
+  <link rel="preconnect" href="https://api.themoviedb.org" />
+  <link href="https://fonts.googleapis.com/css2?family=Bebas+Neue&family=Cinzel:wght@700;800&family=Lobster+Two:ital,wght@1,700&family=Outfit:wght@300;400;500;600;700;800;900&display=swap" rel="stylesheet" />
+  <!-- Tout le style du site est dans src/site/site.css, le code dans src/site/site.js. -->
+</head>
+<body>
 
-    body.splash-lock {
-      overflow: hidden;
-      height: 100vh;
-    }
 
-    /* ================= CHAPEAU DE NOËL SUR LE M ================= */
-    .logo-m-box,
-    .splash-m-box {
-      position: relative;
-      display: inline-flex;
-      align-items: center;
-    }
+  <!-- ============================================================
+       PIXEL-FLIP MOSAIC REVEAL INTRO ("METALFLIX")
+       ============================================================ -->
+  <div id="intro-splash" role="dialog" aria-label="Introduction METALFLIX">
+    <div class="pixel-grid" id="pixel-grid" aria-hidden="true"></div>
+    <div class="intro-stage">
+      <div class="intro-logo">METALFLIX</div>
+      <div class="intro-line" aria-hidden="true"></div>
+    </div>
+    <button class="skip-intro-btn" id="skip-intro-btn" type="button">Passer l'intro →</button>
+  </div>
 
-    .santa-hat {
-      position: absolute;
-      pointer-events: none;
-      z-index: 5;
-      filter: drop-shadow(0 3px 6px rgba(0, 0, 0, 0.65));
-    }
-
-    .santa-hat-nav {
-      width: 0.72em;
-      height: 0.72em;
-      top: -0.36em;
-      left: -0.28em;
-      transform: rotate(-22deg);
-      transform-origin: 70% 80%;
-      transition: transform 0.3s var(--ease-spring);
-    }
-
-    .logo:hover .santa-hat-nav {
-      transform: rotate(-14deg) scale(1.06);
-    }
-
-    .santa-hat-splash {
-      width: 0.68em;
-      height: 0.68em;
-      top: -0.34em;
-      left: -0.26em;
-      opacity: 0;
-      transform: rotate(-36deg) scale(0.45) translateY(-10px);
-      transform-origin: 70% 85%;
-      animation: santaHatPop 0.65s var(--ease-pop) 0.24s forwards;
-    }
-
-    @keyframes santaHatPop {
-      0% {
-        opacity: 0;
-        transform: rotate(-38deg) scale(0.4) translateY(-14px);
-      }
-      70% {
-        opacity: 1;
-        transform: rotate(-18deg) scale(1.08) translateY(0);
-      }
-      100% {
-        opacity: 1;
-        transform: rotate(-22deg) scale(1) translateY(0);
-      }
-    }
-
-    /* ================= ÉCRAN DE LANCEMENT MOTION DESIGN ================= */
-    .splash-screen {
-      position: fixed;
-      inset: 0;
-      z-index: 9999;
-      background: radial-gradient(circle at 50% 50%, #170f13 0%, #09090b 62%, #050507 100%);
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-      justify-content: center;
-      overflow: hidden;
-      transition: opacity 0.68s var(--ease-cinematic), transform 0.72s var(--ease-cinematic), filter 0.65s ease;
-    }
-
-    .splash-screen.hide {
-      opacity: 0;
-      transform: scale(1.08);
-      filter: blur(8px);
-      pointer-events: none;
-    }
-
-    .splash-glow {
-      position: absolute;
-      width: min(560px, 90vw);
-      height: min(560px, 90vw);
-      border-radius: 50%;
-      background: radial-gradient(circle, rgba(229, 9, 20, 0.26) 0%, rgba(229, 9, 20, 0.08) 42%, transparent 70%);
-      filter: blur(30px);
-      opacity: 0;
-      animation: splashGlowAnim 2.2s var(--ease-cinematic) forwards;
-      pointer-events: none;
-    }
-
-    @keyframes splashGlowAnim {
-      0% { opacity: 0; transform: scale(0.45); }
-      40% { opacity: 1; transform: scale(1.05); }
-      100% { opacity: 0.75; transform: scale(1.22); }
-    }
-
-    .splash-center {
-      position: relative;
-      z-index: 3;
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-      justify-content: center;
-      padding: 0 24px;
-    }
-
-    .splash-wordmark {
-      position: relative;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      font-family: 'Bebas Neue', sans-serif;
-      font-size: clamp(3.4rem, 10vw, 6.8rem);
-      letter-spacing: clamp(5px, 1.4vw, 12px);
-      line-height: 1;
-      padding: 0.35em 12px 6px 0.32em;
-      animation: splashWordScale 1.8s var(--ease-cinematic) 0.15s forwards;
-    }
-
-    @keyframes splashWordScale {
-      0% { transform: scale(0.95); }
-      100% { transform: scale(1.03); }
-    }
-
-    .splash-char {
-      display: inline-block;
-      opacity: 0;
-      transform: translateY(42px) scale(0.84);
-      filter: blur(7px);
-      animation: splashTypeChar 0.56s var(--ease-cinematic) forwards;
-    }
-
-    .splash-char.metal {
-      background: linear-gradient(180deg, #ffffff 0%, #d4d7dd 55%, #8f949e 100%);
-      -webkit-background-clip: text;
-      background-clip: text;
-      color: transparent;
-    }
-
-    .splash-char.flix {
-      color: var(--brand-red);
-      text-shadow: 0 0 28px rgba(229, 9, 20, 0.55);
-    }
-
-    .splash-wordmark > :nth-child(1) .splash-char { animation-delay: 0.14s; }
-    .splash-wordmark > :nth-child(2) { animation-delay: 0.20s; }
-    .splash-wordmark > :nth-child(3) { animation-delay: 0.26s; }
-    .splash-wordmark > :nth-child(4) { animation-delay: 0.32s; }
-    .splash-wordmark > :nth-child(5) { animation-delay: 0.38s; }
-    .splash-wordmark > :nth-child(6) { animation-delay: 0.46s; }
-    .splash-wordmark > :nth-child(7) { animation-delay: 0.52s; }
-    .splash-wordmark > :nth-child(8) { animation-delay: 0.58s; }
-    .splash-wordmark > :nth-child(9) { animation-delay: 0.64s; }
-
-    @keyframes splashTypeChar {
-      0% {
-        opacity: 0;
-        transform: translateY(42px) scale(0.84);
-        filter: blur(7px);
-      }
-      100% {
-        opacity: 1;
-        transform: translateY(0) scale(1);
-        filter: blur(0);
-      }
-    }
-
-    .splash-line {
-      width: clamp(200px, 42vw, 400px);
-      height: 2.5px;
-      margin-top: 8px;
-      border-radius: 99px;
-      background: linear-gradient(90deg, transparent 0%, #ffffff 25%, #e50914 55%, transparent 100%);
-      transform: scaleX(0);
-      opacity: 0;
-      animation: splashLineSweep 1.15s var(--ease-cinematic) 0.42s forwards;
-    }
-
-    @keyframes splashLineSweep {
-      0% { opacity: 0; transform: scaleX(0); }
-      42% { opacity: 1; transform: scaleX(1); }
-      100% { opacity: 0.7; transform: scaleX(0.45); }
-    }
-
-    .splash-skip {
-      position: absolute;
-      right: 4%;
-      bottom: calc(28px + env(safe-area-inset-bottom));
-      z-index: 4;
-      background: rgba(255, 255, 255, 0.08);
-      border: 1px solid rgba(255, 255, 255, 0.16);
-      color: #d4d4d8;
-      padding: 8px 16px;
-      border-radius: 9999px;
-      font-size: 0.78rem;
-      font-weight: 600;
-      cursor: pointer;
-      display: inline-flex;
-      align-items: center;
-      gap: 6px;
-      backdrop-filter: blur(8px);
-      opacity: 0;
-      animation: splashSkipFade 0.5s ease 0.4s forwards;
-      transition: background 0.2s, color 0.2s, transform 0.2s;
-    }
-    .splash-skip:hover {
-      background: rgba(255, 255, 255, 0.18);
-      color: #fff;
-      transform: translateX(2px);
-    }
-    @keyframes splashSkipFade { to { opacity: 1; } }
-
-    @media (prefers-reduced-motion: reduce) {
-      .splash-screen { display: none; }
-    }
-  </style>
-  </head>
-  <body class="splash-lock">
-    <!-- ÉCRAN DE LANCEMENT EN MOTION DESIGN (TITRE CENTRÉ + CHAPEAU DE NOËL SUR LE M) -->
-    <div class="splash-screen" id="splashScreen" aria-hidden="true">
-      <div class="splash-glow"></div>
-
-      <div class="splash-center">
-        <div class="splash-wordmark" aria-label="METALFLIX">
-          <span class="splash-m-box">
-            <span class="splash-char metal">M</span>
-            <svg class="santa-hat santa-hat-splash" viewBox="0 0 64 64" fill="none" aria-hidden="true">
-              <defs>
-                <linearGradient id="santaRedSplash" x1="0%" y1="0%" x2="100%" y2="100%">
-                  <stop offset="0%" stop-color="#ff2e3a"/>
-                  <stop offset="60%" stop-color="#e50914"/>
-                  <stop offset="100%" stop-color="#8c030a"/>
-                </linearGradient>
-                <linearGradient id="santaFurSplash" x1="0%" y1="0%" x2="0%" y2="100%">
-                  <stop offset="0%" stop-color="#ffffff"/>
-                  <stop offset="100%" stop-color="#d9dde4"/>
-                </linearGradient>
-              </defs>
-              <path d="M21 43 C21 23, 29 11, 39 11 C47 11, 51 25, 51 43 Z" fill="url(#santaRedSplash)"/>
-              <path d="M40 11 C28 10, 18 15, 12 26 C18 22, 26 21, 34 23 Z" fill="url(#santaRedSplash)"/>
-              <path d="M24 38 C25 25, 31 16, 38 14" stroke="rgba(255,255,255,0.28)" stroke-width="2.5" stroke-linecap="round"/>
-              <rect x="17" y="39" width="38" height="11.5" rx="5.75" fill="url(#santaFurSplash)"/>
-              <circle cx="11" cy="27" r="5.5" fill="url(#santaFurSplash)"/>
-            </svg>
-          </span>
-          <span class="splash-char metal">E</span>
-          <span class="splash-char metal">T</span>
-          <span class="splash-char metal">A</span>
-          <span class="splash-char metal">L</span>
-          <span class="splash-char flix">F</span>
-          <span class="splash-char flix">L</span>
-          <span class="splash-char flix">I</span>
-          <span class="splash-char flix">X</span>
-        </div>
-
-        <div class="splash-line"></div>
-      </div>
-
-      <button class="splash-skip" onclick="dismissSplash()">
-        Passer
-        <svg class="icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
-          <polyline points="9 18 15 12 9 6"></polyline>
-        </svg>
-      </button>
+  <!-- ============================================================
+       HEADER
+       ============================================================ -->
+  <header class="site-header" id="site-header">
+    <div class="header-left">
+      <a href="#accueil" class="brand-logo" id="logo-home-btn" aria-label="METALFLIX Accueil">
+        <span class="brand-wordmark">METALFLIX</span>
+      </a>
+      <nav class="main-nav" aria-label="Navigation principale">
+        <button class="nav-btn active" data-view="home">Accueil</button>
+        <button class="nav-btn" data-view="movies">Films</button>
+        <button class="nav-btn" data-view="tv">Séries</button>
+        <button class="nav-btn" data-view="anime">Animés</button>
+        <button class="nav-btn" data-view="sagas">Sagas</button>
+      </nav>
     </div>
 
-    <script>
-    </script>
-    <script>
-      (function () {
-        var splashDismissed = false;
-        window.dismissSplash = function () {
-          if (splashDismissed) return;
-          splashDismissed = true;
-          var splash = document.getElementById("splashScreen");
-          if (splash) {
-            splash.classList.add("hide");
-            setTimeout(function () {
-              splash.style.display = "none";
-            }, 700);
-          }
-          document.body.classList.remove("splash-lock");
-          // L'app attend cet événement pour charger le catalogue : rien de
-          // lourd ne tourne pendant que les lettres montent.
-          window.dispatchEvent(new Event("metalflix:splash-done"));
-        };
-        // Mouvement réduit : l'écran masqué ne doit pas bloquer le défilement.
-        if (window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
-          window.dismissSplash();
-        } else {
-          setTimeout(window.dismissSplash, 2250);
-        }
-      })();
-    </script>
+    <div class="header-right">
+      <button class="search-trigger-btn" id="open-search-btn" type="button" aria-label="Rechercher">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+        <span class="search-label">Rechercher</span>
+      </button>
 
-    <div id="root"><div class="mf-boot">Chargement de <strong>METALFLIX</strong>…</div></div>
-    <script type="module" src="/src/main.tsx"></script>
-    <script>
-      // Smart TV browsers fail silently: a syntax they do not know leaves an
-      // empty page with no clue. This turns that into a readable message.
-      (function () {
-        var done = false;
-        function fail(message) {
-          if (done) return;
-          var root = document.getElementById("root");
-          if (!root || !root.querySelector(".mf-boot")) {
-            done = true;
-            return;
-          }
-          done = true;
-          root.innerHTML =
-            '<div style="padding:12vh 8vw;font-family:system-ui,sans-serif;line-height:1.65;color:#f3f4f6">' +
-            '<h1 style="font-size:1.35rem;margin:0 0 14px">MetalFlix ne peut pas démarrer sur cet appareil</h1>' +
-            '<p style="margin:0 0 10px;color:#9aa1ad">' +
-            message +
-            "</p>" +
-            '<p style="margin:0;color:#9aa1ad">Ouvrez le site dans un navigateur récent (Chrome, Edge, Firefox ou Safari) ou mettez à jour le navigateur du téléviseur.</p>' +
-            "</div>";
-        }
-        window.addEventListener("error", function (event) {
-          fail("Erreur de chargement : " + (event.message || "script bloqué"));
-        });
-        window.addEventListener("unhandledrejection", function () {
-          fail("Le catalogue n'a pas pu être chargé.");
-        });
-        setTimeout(function () {
-          fail("Le chargement a pris trop de temps.");
-        }, 20000);
-      })();
-    </script>
-  </body>
+      <button class="account-btn" id="open-account-btn" type="button" aria-label="Mon compte METALFLIX">
+        <div class="account-avatar" id="header-avatar">K</div>
+        <span class="account-label" id="header-username">Mon Compte</span>
+        <svg class="account-chevron" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>
+      </button>
+    </div>
+  </header>
+
+  <!-- MOBILE BOTTOM NAV -->
+  <nav class="mobile-bottom-nav" aria-label="Navigation mobile">
+    <button class="mob-nav-btn active" data-view="home">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m3 9 9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
+      <span>Accueil</span>
+    </button>
+    <button class="mob-nav-btn" data-view="movies">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M7 3v18M17 3v18M3 12h18"/></svg>
+      <span>Films</span>
+    </button>
+    <button class="mob-nav-btn" data-view="sagas">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2 2 7l10 5 10-5-10-5z"/><path d="m2 17 10 5 10-5"/><path d="m2 12 10 5 10-5"/></svg>
+      <span>Sagas</span>
+    </button>
+    <button class="mob-nav-btn" id="mob-search-btn">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+      <span>Recherche</span>
+    </button>
+    <button class="mob-nav-btn" id="mob-account-btn">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
+      <span>Compte</span>
+    </button>
+  </nav>
+
+  <!-- ============================================================
+       HOME VIEW
+       ============================================================ -->
+  <main id="home-view">
+    <!-- HERO CAROUSEL -->
+    <section class="hero-section" id="hero-section">
+      <div class="hero-backdrop-wrap" id="hero-backdrops"></div>
+      <div class="hero-vignette"></div>
+      <div class="hero-content" id="hero-content">
+        <div id="hero-title-slot">
+          <h1 class="hero-title" id="hero-title">Chargement du catalogue…</h1>
+        </div>
+        <div class="hero-badges">
+          <span class="badge-chip red">NOUVEAUTÉ METALFLIX</span>
+        </div>
+        <div class="hero-meta" id="hero-meta"></div>
+        <p class="hero-overview" id="hero-overview">Connexion à TMDB en cours pour récupérer les meilleures affiches et sorties du moment.</p>
+        <div class="hero-actions">
+          <button class="btn-primary" id="hero-play-btn" type="button" data-tv-start>
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><polygon points="6 3 20 12 6 21 6 3"/></svg>
+            Lecture
+          </button>
+          <button class="btn-glass" id="hero-watchlist-btn" type="button">
+            <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M12 5v14M5 12h14"/></svg>
+            Ma Liste
+          </button>
+          <button class="btn-glass" id="hero-info-btn" type="button">
+            <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4M12 8h.01"/></svg>
+            Plus d'infos
+          </button>
+        </div>
+      </div>
+
+      <div class="hero-controls">
+        <div class="hero-dots" id="hero-dots"></div>
+      </div>
+    </section>
+
+    <!-- STUDIO WATERMARK HUBS (Disney, Pixar, Marvel, DC, Canal+, Netflix, Star Wars, Anime) -->
+    <section class="studios-section" aria-label="Univers et Watermarks Studios">
+      <div class="studios-grid" id="studios-grid">
+        <!-- Disney+ -->
+        <button class="studio-tile" data-studio="disney" title="Disney / Disney+">
+          <svg class="studio-svg" viewBox="0 0 210 72" fill="none">
+            <defs>
+              <linearGradient id="dplus-arc" x1="15%" y1="60%" x2="90%" y2="40%">
+                <stop offset="0%" stop-color="#38bdf8" stop-opacity="0"/>
+                <stop offset="45%" stop-color="#38bdf8" stop-opacity="0.9"/>
+                <stop offset="85%" stop-color="#ffffff"/>
+                <stop offset="100%" stop-color="#bae6fd"/>
+              </linearGradient>
+            </defs>
+            <path d="M 30 33 C 66 5, 136 6, 166 34" stroke="url(#dplus-arc)" stroke-width="2.4" stroke-linecap="round"/>
+            <text x="86" y="51" text-anchor="middle" fill="#ffffff" font-family="'Lobster Two', cursive" font-style="italic" font-weight="700" font-size="36" letter-spacing="0.5">Disney</text>
+            <rect x="163" y="34" width="3.6" height="17" rx="1" fill="#ffffff"/>
+            <rect x="156.3" y="40.7" width="17" height="3.6" rx="1" fill="#ffffff"/>
+          </svg>
+        </button>
+
+        <!-- Pixar -->
+        <button class="studio-tile" data-studio="pixar" title="Pixar Animation Studios">
+          <svg class="studio-svg" viewBox="0 0 220 72" fill="none">
+            <defs>
+              <linearGradient id="luxo-beam" x1="50%" y1="0%" x2="50%" y2="100%">
+                <stop offset="0%" stop-color="#ffffff" stop-opacity="0.28"/>
+                <stop offset="100%" stop-color="#ffffff" stop-opacity="0"/>
+              </linearGradient>
+            </defs>
+            <polygon points="75,27 62,56 91,56" fill="url(#luxo-beam)"/>
+            <!-- Luxo Jr. Lamp forming the I -->
+            <ellipse cx="77" cy="54" rx="8.5" ry="2.2" fill="#ffffff"/>
+            <path d="M 77 53 L 71 39 L 79 27" stroke="#ffffff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+            <path d="M 73 22 L 85 18 L 88 28 L 76 30 Z" fill="#ffffff"/>
+            <text x="34" y="53" text-anchor="middle" fill="#ffffff" font-family="'Cinzel', Georgia, serif" font-weight="700" font-size="25">P</text>
+            <text x="115" y="53" text-anchor="middle" fill="#ffffff" font-family="'Cinzel', Georgia, serif" font-weight="700" font-size="25">X</text>
+            <text x="148" y="53" text-anchor="middle" fill="#ffffff" font-family="'Cinzel', Georgia, serif" font-weight="700" font-size="25">A</text>
+            <text x="182" y="53" text-anchor="middle" fill="#ffffff" font-family="'Cinzel', Georgia, serif" font-weight="700" font-size="25">R</text>
+          </svg>
+        </button>
+
+        <!-- Marvel -->
+        <button class="studio-tile" data-studio="marvel" title="Marvel Studios">
+          <svg class="studio-svg" viewBox="0 0 200 72" fill="none">
+            <rect x="24" y="13" width="152" height="46" rx="1.5" fill="#ec1d24"/>
+            <text x="100" y="52.5" text-anchor="middle" fill="#ffffff" font-family="'Bebas Neue', Impact, sans-serif" font-size="47" letter-spacing="1.2">MARVEL</text>
+          </svg>
+        </button>
+
+        <!-- DC -->
+        <button class="studio-tile" data-studio="dc" title="DC Studios & Comics">
+          <svg class="studio-svg" viewBox="0 0 200 72" fill="none">
+            <defs>
+              <radialGradient id="dc-shield" cx="50%" cy="40%" r="60%">
+                <stop offset="0%" stop-color="#0a54b5"/>
+                <stop offset="100%" stop-color="#041938"/>
+              </radialGradient>
+            </defs>
+            <circle cx="100" cy="36" r="24.5" fill="url(#dc-shield)" stroke="#ffffff" stroke-width="3.6"/>
+            <circle cx="100" cy="36" r="20" stroke="rgba(255,255,255,0.42)" stroke-width="1"/>
+            <text x="99" y="45.5" text-anchor="middle" fill="#ffffff" font-family="'Outfit', 'Arial Black', sans-serif" font-weight="900" font-style="italic" font-size="26" letter-spacing="-1.5">DC</text>
+          </svg>
+        </button>
+
+        <!-- Canal+ -->
+        <button class="studio-tile" data-studio="canal" title="CANAL+ & StudioCanal">
+          <svg class="studio-svg" viewBox="0 0 200 72" fill="none">
+            <rect x="20" y="17" width="160" height="38" rx="1.5" fill="#000000" stroke="rgba(255,255,255,0.26)" stroke-width="1"/>
+            <text x="82" y="44.5" text-anchor="middle" fill="#ffffff" font-family="'Outfit', 'Arial Black', sans-serif" font-weight="900" font-size="24.5" letter-spacing="1.6">CANAL</text>
+            <rect x="145" y="27" width="6" height="18" fill="#ffffff"/>
+            <rect x="139" y="33" width="18" height="6" fill="#ffffff"/>
+          </svg>
+        </button>
+
+        <!-- Netflix -->
+        <button class="studio-tile" data-studio="netflix" title="Netflix Originals">
+          <svg class="studio-svg" viewBox="0 0 200 72" fill="none">
+            <defs>
+              <clipPath id="nf-arch">
+                <path d="M 0 0 H 200 V 55 Q 100 44 0 55 Z"/>
+              </clipPath>
+              <linearGradient id="nf-red" x1="0%" y1="0%" x2="0%" y2="100%">
+                <stop offset="0%" stop-color="#ff1a24"/>
+                <stop offset="100%" stop-color="#b80610"/>
+              </linearGradient>
+            </defs>
+            <text clip-path="url(#nf-arch)" x="100" y="54" text-anchor="middle" fill="url(#nf-red)" font-family="'Bebas Neue', Impact, sans-serif" font-size="48" letter-spacing="3">NETFLIX</text>
+          </svg>
+        </button>
+
+        <!-- Star Wars -->
+        <button class="studio-tile" data-studio="starwars" title="Star Wars / Lucasfilm">
+          <svg class="studio-svg" viewBox="0 0 200 72" fill="none">
+            <text x="100" y="33" text-anchor="middle" fill="rgba(255,255,255,0.04)" stroke="#ffffff" stroke-width="2" stroke-linejoin="round" font-family="'Outfit', 'Arial Black', sans-serif" font-weight="900" font-size="28" letter-spacing="4">STAR</text>
+            <text x="100" y="60" text-anchor="middle" fill="rgba(255,255,255,0.04)" stroke="#ffffff" stroke-width="2" stroke-linejoin="round" font-family="'Outfit', 'Arial Black', sans-serif" font-weight="900" font-size="28" letter-spacing="2.2">WARS</text>
+          </svg>
+        </button>
+
+        <!-- Anime / Senpai Hub -->
+        <button class="studio-tile" data-studio="ghibli" title="Animation & Japanime">
+          <svg class="studio-svg" viewBox="0 0 200 72" fill="none">
+            <path d="M 52 17 Q 100 12 148 17" stroke="#e50914" stroke-width="3" stroke-linecap="round"/>
+            <text x="100" y="42" text-anchor="middle" fill="#ffffff" font-family="'Outfit', sans-serif" font-weight="900" font-size="23" letter-spacing="4">ANIME</text>
+            <text x="100" y="58" text-anchor="middle" fill="#a1a8b8" font-family="'Outfit', sans-serif" font-weight="600" font-size="10.5" letter-spacing="4">アニメ • JAPANIME</text>
+          </svg>
+        </button>
+      </div>
+    </section>
+
+    <!-- CONTENT ROWS -->
+    <div class="main-content" id="home-rows-container">
+      <!-- Dynamic "En cours" row -->
+      <section class="row-section visible" id="continue-watching-section" style="display:none;">
+        <div class="row-header">
+          <div class="row-title-wrap">
+            <h2 class="row-title">Reprendre la lecture</h2>
+            <span class="row-pill">En cours</span>
+          </div>
+          <button class="row-see-all" id="go-account-continue">Voir tout →</button>
+        </div>
+        <div class="carousel-wrap">
+          <button class="carousel-arrow prev" aria-label="Précédent">‹</button>
+          <div class="cards-track" id="track-continue"></div>
+          <button class="carousel-arrow next" aria-label="Suivant">›</button>
+        </div>
+      </section>
+
+      <!-- Top 10 Films (en haut) -->
+      <section class="row-section visible">
+        <div class="row-header">
+          <div class="row-title-wrap">
+            <h2 class="row-title">Top 10 Films du moment</h2>
+          </div>
+        </div>
+        <div class="carousel-wrap">
+          <button class="carousel-arrow prev" aria-label="Précédent">‹</button>
+          <div class="cards-track" id="track-top10-movies"></div>
+          <button class="carousel-arrow next" aria-label="Suivant">›</button>
+        </div>
+      </section>
+
+      <!-- Sagas Cultes -->
+      <section class="row-section visible">
+        <div class="row-header">
+          <div class="row-title-wrap">
+            <h2 class="row-title">Sagas & Univers Cultes</h2>
+            <span class="row-pill">Intégrales</span>
+          </div>
+          <button class="row-see-all" data-jump-view="sagas">Toutes les sagas →</button>
+        </div>
+        <div class="carousel-wrap">
+          <button class="carousel-arrow prev" aria-label="Précédent">‹</button>
+          <div class="cards-track" id="track-sagas-home"></div>
+          <button class="carousel-arrow next" aria-label="Suivant">›</button>
+        </div>
+      </section>
+
+      <!-- Films Populaires -->
+      <section class="row-section">
+        <div class="row-header">
+          <div class="row-title-wrap">
+            <h2 class="row-title">Films Populaires & Blockbusters</h2>
+            <span class="row-pill">4K • VF</span>
+          </div>
+          <button class="row-see-all" data-jump-view="movies">Explorer les films →</button>
+        </div>
+        <div class="carousel-wrap">
+          <button class="carousel-arrow prev" aria-label="Précédent">‹</button>
+          <div class="cards-track" id="track-movies"></div>
+          <button class="carousel-arrow next" aria-label="Suivant">›</button>
+        </div>
+      </section>
+
+      <!-- Top 10 Séries (au milieu de page) -->
+      <section class="row-section">
+        <div class="row-header">
+          <div class="row-title-wrap">
+            <h2 class="row-title">Top 10 Séries du moment</h2>
+          </div>
+          <button class="row-see-all" data-jump-view="tv">Explorer les séries →</button>
+        </div>
+        <div class="carousel-wrap">
+          <button class="carousel-arrow prev" aria-label="Précédent">‹</button>
+          <div class="cards-track" id="track-top10-tv"></div>
+          <button class="carousel-arrow next" aria-label="Suivant">›</button>
+        </div>
+      </section>
+
+      <!-- Séries -->
+      <section class="row-section">
+        <div class="row-header">
+          <div class="row-title-wrap">
+            <h2 class="row-title">Séries du moment</h2>
+            <span class="row-pill">Binge-Watch</span>
+          </div>
+          <button class="row-see-all" data-jump-view="tv">Explorer les séries →</button>
+        </div>
+        <div class="carousel-wrap">
+          <button class="carousel-arrow prev" aria-label="Précédent">‹</button>
+          <div class="cards-track" id="track-tv"></div>
+          <button class="carousel-arrow next" aria-label="Suivant">›</button>
+        </div>
+      </section>
+
+      <!-- Animés (Senpai Stream DNA) -->
+      <section class="row-section">
+        <div class="row-header">
+          <div class="row-title-wrap">
+            <h2 class="row-title">Animés & Japanime</h2>
+            <span class="row-pill">VOSTFR / VF</span>
+          </div>
+          <button class="row-see-all" data-jump-view="anime">Explorer les animés →</button>
+        </div>
+        <div class="carousel-wrap">
+          <button class="carousel-arrow prev" aria-label="Précédent">‹</button>
+          <div class="cards-track" id="track-anime"></div>
+          <button class="carousel-arrow next" aria-label="Suivant">›</button>
+        </div>
+      </section>
+
+      <!-- Action & Sci-Fi -->
+      <section class="row-section">
+        <div class="row-header">
+          <div class="row-title-wrap">
+            <h2 class="row-title">Action, Thriller & Science-Fiction</h2>
+          </div>
+        </div>
+        <div class="carousel-wrap">
+          <button class="carousel-arrow prev" aria-label="Précédent">‹</button>
+          <div class="cards-track" id="track-action"></div>
+          <button class="carousel-arrow next" aria-label="Suivant">›</button>
+        </div>
+      </section>
+
+      <!-- Mieux notés -->
+      <section class="row-section">
+        <div class="row-header">
+          <div class="row-title-wrap">
+            <h2 class="row-title">Chefs-d'œuvre les mieux notés</h2>
+            <span class="row-pill">★ 8.0+</span>
+          </div>
+        </div>
+        <div class="carousel-wrap">
+          <button class="carousel-arrow prev" aria-label="Précédent">‹</button>
+          <div class="cards-track" id="track-toprated"></div>
+          <button class="carousel-arrow next" aria-label="Suivant">›</button>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <!-- ============================================================
+       SUBVIEWS (MOVIES / TV / ANIME / STUDIOS / SAGAS)
+       ============================================================ -->
+  <section class="subview-panel" id="catalog-view">
+    <div class="subview-banner" id="catalog-banner">
+      <h1 id="catalog-title">Catalogue</h1>
+      <p id="catalog-subtitle">Explorez les dernières sorties en haute définition.</p>
+    </div>
+    <div class="filter-bar" id="catalog-filters"></div>
+    <div class="responsive-grid" id="catalog-grid"></div>
+    <div class="infinite-status" id="catalog-infinite-status"></div>
+  </section>
+
+  <section class="subview-panel" id="sagas-view">
+    <div class="subview-banner">
+      <h1>Toutes les Sagas & Franchises</h1>
+      <p>Harry Potter, Fast & Furious, Marvel MCU, Star Wars, Le Seigneur des Anneaux, John Wick, Batman, James Bond… et recherchez n'importe quelle saga existante dans la base mondiale TMDB.</p>
+      <div class="saga-search-box">
+        <input type="text" class="saga-search-input" id="saga-search-input" placeholder="Rechercher une saga (ex: Conjuring, Matrix, Shrek, Dragon Ball…)" />
+        <button class="btn-crimson" id="saga-search-btn" type="button">Chercher</button>
+      </div>
+    </div>
+    <div class="filter-bar" id="saga-category-pills">
+      <button class="filter-pill active" data-sagacat="all">Toutes les sagas (40+)</button>
+      <button class="filter-pill" data-sagacat="fantasy">Fantastique & Magie</button>
+      <button class="filter-pill" data-sagacat="action">Action & Course</button>
+      <button class="filter-pill" data-sagacat="superhero">Super-Héros</button>
+      <button class="filter-pill" data-sagacat="scifi">Science-Fiction</button>
+      <button class="filter-pill" data-sagacat="animation">Animation & Famille</button>
+      <button class="filter-pill" data-sagacat="horror">Horreur & Thriller</button>
+    </div>
+    <div class="sagas-full-grid" id="sagas-full-grid"></div>
+  </section>
+
+  <!-- ============================================================
+       NETFLIX TV-STYLE SEARCH OVERLAY
+       ============================================================ -->
+  <div id="search-overlay" role="dialog" aria-modal="true" aria-label="Recherche METALFLIX">
+    <div class="search-topbar">
+      <div style="display:flex;align-items:center;gap:14px;">
+        <button class="brand-logo js-go-home" type="button" aria-label="Retour à l'accueil METALFLIX">
+          <span class="brand-wordmark" style="font-size:1.7rem;">METALFLIX</span>
+        </button>
+        <span style="color:var(--text-muted);font-size:0.88rem;">Recherche</span>
+      </div>
+      <button class="btn-glass" id="close-search-btn" type="button" style="padding:8px 18px;">Fermer (Échap)</button>
+    </div>
+
+    <div class="search-layout">
+      <!-- Left Netflix TV-Style Vertical Genre Rail -->
+      <aside class="tv-genre-sidebar" id="search-genre-filters" aria-label="Genres">
+        <div class="tv-sidebar-heading">Genres</div>
+        <button class="tv-genre-item active" data-sgenre="" type="button">Tous les genres</button>
+        <button class="tv-genre-item" data-sgenre="28" type="button">Action</button>
+        <button class="tv-genre-item" data-sgenre="12" type="button">Aventure</button>
+        <button class="tv-genre-item" data-sgenre="878" type="button">Science-Fiction</button>
+        <button class="tv-genre-item" data-sgenre="14" type="button">Fantastique</button>
+        <button class="tv-genre-item" data-sgenre="16" type="button">Animation & Animés</button>
+        <button class="tv-genre-item" data-sgenre="53" type="button">Thriller</button>
+        <button class="tv-genre-item" data-sgenre="35" type="button">Comédie</button>
+        <button class="tv-genre-item" data-sgenre="27" type="button">Horreur</button>
+        <button class="tv-genre-item" data-sgenre="18" type="button">Drame</button>
+        <button class="tv-genre-item" data-sgenre="80" type="button">Policier & Crime</button>
+        <button class="tv-genre-item" data-sgenre="99" type="button">Documentaire</button>
+        <button class="tv-genre-item" data-sgenre="turc" type="button">Turc</button>
+      </aside>
+
+      <!-- Right Search Input + Type Filters + Live Results -->
+      <div class="tv-search-main">
+        <section class="tv-search-panel">
+          <div class="tv-input-wrap">
+            <svg class="tv-input-icon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+            <input type="text" id="tv-search-input" class="tv-search-input" placeholder="Film, série, animé, saga, acteur…" autocomplete="off" />
+            <button class="tv-clear-icon" id="tv-clear-btn" type="button" title="Effacer">✕</button>
+          </div>
+
+          <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;">
+            <div class="filter-bar" style="margin-bottom:0;" id="search-type-filters">
+              <button class="filter-pill active" data-stype="multi">Tout</button>
+              <button class="filter-pill" data-stype="movie">Films</button>
+              <button class="filter-pill" data-stype="tv">Séries</button>
+              <button class="filter-pill" data-stype="anime">Animés</button>
+              <button class="filter-pill" data-stype="collection">Sagas</button>
+            </div>
+            <div id="search-year-slot"></div>
+          </div>
+        </section>
+
+        <div>
+          <div class="search-results-header">
+            <h2 id="search-results-heading" style="font-size:1.3rem;font-weight:700;">Sorties récentes</h2>
+            <span id="search-results-count" style="color:var(--text-secondary);font-size:0.88rem;"></span>
+          </div>
+          <div class="search-results-grid" id="search-results-grid"></div>
+          <div class="infinite-status" id="search-infinite-status"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ============================================================
+       ACCOUNT PAGE (MON COMPTE — CLEAN NETFLIX TV 2-COLUMN LAYOUT)
+       ============================================================ -->
+  <div id="account-page" role="dialog" aria-modal="true" aria-label="Mon compte METALFLIX">
+    <div class="account-topbar">
+      <div style="display:flex;align-items:center;gap:14px;">
+        <button class="brand-logo js-go-home" type="button" aria-label="Retour à l'accueil METALFLIX">
+          <span class="brand-wordmark" style="font-size:1.7rem;">METALFLIX</span>
+        </button>
+        <span style="color:var(--text-muted);font-size:0.88rem;">Mon Compte</span>
+      </div>
+      <button class="btn-glass" id="close-account-btn" type="button" style="padding:8px 18px;">Fermer (Échap)</button>
+    </div>
+
+    <div class="account-layout">
+      <aside class="account-sidebar" aria-label="Navigation du compte">
+        <div class="account-profile-mini">
+          <div class="account-avatar-xl" id="account-avatar-xl" title="Cliquer pour changer la couleur d'avatar" style="border:1px solid rgba(255,255,255,0.2);font-family:'Outfit',sans-serif;font-weight:800;font-size:1.45rem;">K</div>
+          <div style="min-width:0;flex:1;">
+            <div style="display:flex;align-items:center;gap:8px;">
+              <div id="account-name-display" style="font-size:1.08rem;font-weight:700;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">Kyllian</div>
+              <button id="edit-profile-btn" type="button" title="Modifier le pseudo" aria-label="Modifier le pseudo" style="width:26px;height:26px;border-radius:6px;display:grid;place-items:center;background:rgba(255,255,255,0.07);color:var(--text-secondary);">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
+              </button>
+            </div>
+            <div style="font-size:0.76rem;color:var(--text-muted);margin-top:2px;">Profil METALFLIX</div>
+          </div>
+        </div>
+
+        <div>
+          <div class="tv-sidebar-heading" style="padding-left:16px;">Ma Bibliothèque</div>
+          <nav class="account-nav-rail" id="account-tabs">
+            <button class="account-tab-btn active" data-atab="continue" type="button">
+              <span>En cours</span>
+              <span class="tab-count" id="tab-count-continue">0</span>
+            </button>
+            <button class="account-tab-btn" data-atab="watchlist" type="button">
+              <span>Ma Watchlist</span>
+              <span class="tab-count" id="tab-count-watchlist">0</span>
+            </button>
+            <button class="account-tab-btn" data-atab="watched" type="button">
+              <span>Déjà vus</span>
+              <span class="tab-count" id="tab-count-watched">0</span>
+            </button>
+          </nav>
+        </div>
+      </aside>
+
+      <div class="tv-search-main">
+        <div class="search-results-header">
+          <h2 id="account-section-heading" style="font-size:1.3rem;font-weight:700;">En cours</h2>
+          <span id="account-section-count" style="color:var(--text-secondary);font-size:0.88rem;"></span>
+        </div>
+        <div id="account-tab-content"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ============================================================
+       DETAIL & SAGA & PLAYER MODAL
+       ============================================================ -->
+  <div class="modal-backdrop" id="detail-modal-backdrop" role="dialog" aria-modal="true" aria-label="Détails">
+    <div class="detail-modal" id="detail-modal">
+      <button class="modal-close-btn" id="close-modal-btn" type="button" aria-label="Fermer">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+      </button>
+      <div class="modal-hero" id="modal-hero">
+        <img id="modal-backdrop-img" src="" alt="" />
+        <div class="modal-hero-grad"></div>
+        <div class="modal-hero-title-wrap">
+          <div class="hero-badges" id="modal-badges" style="margin-bottom:8px;"></div>
+          <div id="modal-title-slot">
+            <h2 class="modal-hero-title" id="modal-title">Titre</h2>
+          </div>
+          <div class="hero-actions" id="modal-actions"></div>
+        </div>
+      </div>
+
+      <div class="modal-body" id="modal-body">
+        <!-- Interactive Senpai-Stream + Netflix Player -->
+        <div class="player-panel" id="player-panel">
+          <div class="player-servers-bar">
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+              <span style="font-size:0.78rem;color:var(--text-secondary);font-weight:700;">LECTEURS :</span>
+              <button class="server-btn active" data-srv="trailer">Bande-annonce YouTube</button>
+              <button class="server-btn" data-srv="vf">Lecteur 1 (VF HD)</button>
+              <button class="server-btn" data-srv="vostfr">Lecteur 2 (VOSTFR)</button>
+            </div>
+            <button class="server-btn" id="close-player-btn" type="button">Fermer lecteur</button>
+          </div>
+          <div class="player-screen" id="player-screen"></div>
+          <div class="player-controls-sim">
+            <span style="font-size:0.82rem;color:var(--text-secondary);font-weight:600;">Progression (sauvegardée) :</span>
+            <input type="range" min="1" max="100" value="25" class="progress-slider" id="player-progress-slider" />
+            <span id="player-progress-label" style="font-size:0.84rem;font-weight:700;min-width:44px;">25%</span>
+            <button class="filter-pill" id="player-mark-done-btn" type="button" style="padding:6px 12px;font-size:0.78rem;">✓ Marquer comme vu</button>
+          </div>
+        </div>
+
+        <div class="modal-info-grid">
+          <div>
+            <div class="hero-meta" id="modal-meta"></div>
+            <p class="modal-overview" id="modal-overview"></p>
+          </div>
+          <div class="modal-specs" id="modal-specs"></div>
+        </div>
+
+        <div id="modal-extra-section"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- FOOTER -->
+  <footer class="site-footer">
+    <div style="display:flex;align-items:center;gap:14px;">
+      <span class="brand-wordmark" style="font-size:1.45rem;">METALFLIX</span>
+      <span>Interface Streaming Cinéma, Séries, Animés & Sagas • Données & affiches via TMDB</span>
+    </div>
+    <div>Disney+ • Pixar • Marvel • DC • Canal+ • Netflix • Star Wars • Sagas Intégrales</div>
+  </footer>
+
+  <!-- TOASTS -->
+  <div class="toast-container" id="toast-container"></div>
+
+  <!-- Lecteur MetalFlix (React) : s'ouvre par-dessus la fiche -->
+  <div id="mf-player-root"></div>
+
+  <script type="module" src="/src/main.tsx"></script>
+</body>
 </html>

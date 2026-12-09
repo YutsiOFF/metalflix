@@ -1,0 +1,91 @@
+import { useEffect, useState } from "react";
+import PlayerModal, { type PlaySubject } from "../components/PlayerModal";
+
+/** Un titre tel que le site (site.js) le manipule : la forme TMDB normalisée. */
+interface SiteItem {
+  id: number;
+  media_type: "movie" | "tv";
+  title: string;
+  poster_path?: string | null;
+  release_date?: string;
+}
+
+interface OpenRequest {
+  item: SiteItem;
+  anime?: boolean;
+  initial?: { season: number; episode: number; progress?: number; seconds?: number };
+}
+
+interface SiteBridge {
+  isInWatchlist: (item: SiteItem) => boolean;
+  toggleWatchlist: (item: SiteItem) => void;
+  progress: (item: SiteItem, update: { season: number; episode: number; ratio: number; seconds?: number }) => void;
+  reset: () => void;
+}
+
+type Win = Window & {
+  MetalFlixPlayer?: { open: (request: OpenRequest) => void };
+  __mfSite?: SiteBridge;
+};
+
+// Le site peut demander le lecteur avant le premier rendu de React : la
+// demande attend ici et part dès que l'hôte est monté.
+let pending: OpenRequest | null = null;
+let deliver: ((request: OpenRequest) => void) | null = null;
+(window as Win).MetalFlixPlayer = {
+  open(request) {
+    if (deliver) deliver(request);
+    else pending = request;
+  },
+};
+
+const POSTER = "https://image.tmdb.org/t/p/w500";
+
+/**
+ * Le vrai lecteur MetalFlix (Moviez, VF / VOSTFR, épisodes, qualité, cast)
+ * ouvert par-dessus la fiche du site. La progression repart vers le site, qui
+ * remplit « Reprendre la lecture » et « Déjà vus ».
+ */
+export default function PlayerHost() {
+  const [request, setRequest] = useState<(OpenRequest & { key: number }) | null>(null);
+
+  useEffect(() => {
+    deliver = (next) => setRequest({ ...next, key: Date.now() });
+    if (pending) {
+      deliver(pending);
+      pending = null;
+    }
+    return () => {
+      deliver = null;
+    };
+  }, []);
+
+  if (!request) return null;
+  const { item, anime, initial } = request;
+  const site = (window as Win).__mfSite;
+  const series = item.media_type === "tv";
+  const subject: PlaySubject = {
+    id: item.id,
+    type: series ? "series" : "movie",
+    title: item.title,
+    poster: item.poster_path ? `${POSTER}${item.poster_path}` : undefined,
+    year: Number((item.release_date ?? "").slice(0, 4)) || null,
+    anime: Boolean(anime),
+    category: anime ? "anime" : series ? "serie" : "film",
+  };
+
+  return (
+    <PlayerModal
+      key={request.key}
+      subject={subject}
+      initial={initial}
+      wanted={site?.isInWatchlist(item) ?? false}
+      onToggleWatch={() => site?.toggleWatchlist(item)}
+      onProgress={(update) => site?.progress(item, update)}
+      onClose={() => {
+        site?.reset();
+        setRequest(null);
+      }}
+    />
+  );
+}
