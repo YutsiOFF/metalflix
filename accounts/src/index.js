@@ -101,9 +101,25 @@ async function readJson(request) {
 
 /* ------------------------------------------------------------- limitation */
 
-async function rateLimit(env, request, action) {
-  const ip = request.headers.get("CF-Connecting-IP") || "local";
-  const key = `${action}:${ip}`;
+/**
+ * Limitation par adresse IP. Seuls les ÉCHECS comptent (mauvais mot de passe,
+ * mauvais code, inscription refusée) : une famille derrière la même box peut se
+ * connecter autant qu'elle veut, mais on ne peut pas deviner un mot de passe.
+ */
+const rateKey = (request, action) => `${action}:${request.headers.get("CF-Connecting-IP") || "local"}`;
+
+async function checkRate(env, request, action) {
+  const row = await env.DB.prepare("SELECT window_start, count FROM rate_limits WHERE key = ?")
+    .bind(rateKey(request, action))
+    .first();
+  const now = Date.now();
+  if (row && now - row.window_start <= RATE_WINDOW && row.count >= RATE_MAX) {
+    throw new HttpError(429, "TOO_MANY_ATTEMPTS", { retryIn: Math.ceil((row.window_start + RATE_WINDOW - now) / 1000) });
+  }
+}
+
+async function failed(env, request, action) {
+  const key = rateKey(request, action);
   const now = Date.now();
   const row = await env.DB.prepare("SELECT window_start, count FROM rate_limits WHERE key = ?").bind(key).first();
   if (!row || now - row.window_start > RATE_WINDOW) {
@@ -113,9 +129,6 @@ async function rateLimit(env, request, action) {
       .bind(key, now)
       .run();
     return;
-  }
-  if (row.count >= RATE_MAX) {
-    throw new HttpError(429, "TOO_MANY_ATTEMPTS", { retryIn: Math.ceil((row.window_start + RATE_WINDOW - now) / 1000) });
   }
   await env.DB.prepare("UPDATE rate_limits SET count = count + 1 WHERE key = ?").bind(key).run();
 }
@@ -173,10 +186,13 @@ function checkCredentials(body) {
 }
 
 async function register(request, env) {
-  await rateLimit(env, request, "register");
+  await checkRate(env, request, "register");
   const { username, key } = checkCredentials(await readJson(request));
   const exists = await env.DB.prepare("SELECT 1 FROM users WHERE username = ?").bind(username).first();
-  if (exists) throw new HttpError(409, "USERNAME_TAKEN");
+  if (exists) {
+    await failed(env, request, "register");
+    throw new HttpError(409, "USERNAME_TAKEN");
+  }
   const id = crypto.randomUUID();
   const salt = randomHex(16);
   const code = recoveryCode();
@@ -190,27 +206,33 @@ async function register(request, env) {
 }
 
 async function login(request, env) {
-  await rateLimit(env, request, "login");
+  await checkRate(env, request, "login");
   const { username, key } = checkCredentials(await readJson(request));
   const user = await env.DB.prepare("SELECT id, username, pass_hash, pass_salt FROM users WHERE username = ?")
     .bind(username)
     .first();
   // Même calcul qu'il existe ou non : on ne révèle pas quels pseudos existent.
   const hash = await pbkdf2(key, user ? user.pass_salt : "absent");
-  if (!user || !same(hash, user.pass_hash)) throw new HttpError(401, "BAD_CREDENTIALS");
+  if (!user || !same(hash, user.pass_hash)) {
+    await failed(env, request, "login");
+    throw new HttpError(401, "BAD_CREDENTIALS");
+  }
   const token = await createSession(env, request, user.id);
   return json(request, env, { token, username: user.username });
 }
 
 async function recover(request, env) {
-  await rateLimit(env, request, "recover");
+  await checkRate(env, request, "recover");
   const body = await readJson(request);
   const username = String(body.username || "").trim();
   const key = String(body.newKey || "").toLowerCase();
   if (!USERNAME.test(username) || !HEX64.test(key)) throw new HttpError(400, "BAD_REQUEST");
   const user = await env.DB.prepare("SELECT id, recovery_hash FROM users WHERE username = ?").bind(username).first();
   const given = await sha256(normalizeCode(body.recoveryCode));
-  if (!user || !same(given, user.recovery_hash)) throw new HttpError(401, "BAD_RECOVERY");
+  if (!user || !same(given, user.recovery_hash)) {
+    await failed(env, request, "recover");
+    throw new HttpError(401, "BAD_RECOVERY");
+  }
   const salt = randomHex(16);
   const code = recoveryCode();
   await env.DB.batch([

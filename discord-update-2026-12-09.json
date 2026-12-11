@@ -1,0 +1,138 @@
+{
+  "files": [
+    "discord-assets/2026-12-09/banniere.gif",
+    "discord-assets/2026-12-09/fiche.gif",
+    "discord-assets/2026-12-09/compte.gif",
+    "discord-assets/2026-12-09/tv.gif",
+    "discord-assets/2026-12-09/turc.gif",
+    "discord-assets/2026-12-09/mobile.gif"
+  ],
+  "components": [
+    {
+      "type": 17,
+      "accent_color": 15010068,
+      "components": [
+        {
+          "type": 12,
+          "items": [
+            {
+              "media": {
+                "url": "attachment://banniere.gif"
+              }
+            }
+          ]
+        },
+        {
+          "type": 10,
+          "content": "@everyone\n# 🚀 MetalFlix fait peau neuve\n**Grosse mise à jour du 09/12/2026** : un tout nouveau look, des comptes qui te suivent partout et une vraie appli pour ta télé.\n**[👉 Ouvrir MetalFlix](https://yutsioff.github.io/metalflix/)**"
+        },
+        {
+          "type": 14,
+          "spacing": 1,
+          "divider": true
+        },
+        {
+          "type": 10,
+          "content": "### 🎨 Un design entièrement refait\nPlus beau, plus fluide, avec les nouveautés et les tendances du moment en premier."
+        },
+        {
+          "type": 12,
+          "items": [
+            {
+              "media": {
+                "url": "attachment://fiche.gif"
+              }
+            }
+          ]
+        },
+        {
+          "type": 14,
+          "spacing": 1,
+          "divider": true
+        },
+        {
+          "type": 10,
+          "content": "### 👤 Ton compte MetalFlix\nConnecte-toi et retrouve ta progression, ta liste et tes films vus sur **PC, téléphone et télé**. Tu reprends pile là où tu t'étais arrêté."
+        },
+        {
+          "type": 12,
+          "items": [
+            {
+              "media": {
+                "url": "attachment://compte.gif"
+              }
+            }
+          ]
+        },
+        {
+          "type": 14,
+          "spacing": 1,
+          "divider": true
+        },
+        {
+          "type": 10,
+          "content": "### 📺 MetalFlix sur ta télé\nUne vraie appli, avec son icône sur l'écran d'accueil, qui se pilote **à la télécommande**.\nMarche sur les box **Bouygues, Free, SFR et Orange** (Android TV), les télés **Android TV / Google TV**, **Chromecast avec Google TV** et **Fire TV**.\n\n**📥 L'installer en 2 minutes, sans clé USB :**\n1. Sur ta télé ou ta box, ouvre le **Play Store** (ou l'**Appstore Amazon** sur Fire TV) et installe l'appli gratuite **Downloader**.\n2. Ouvre Downloader et tape cette adresse avec la télécommande :\n`yutsioff.github.io/metalflix/tv`\n3. Le téléchargement démarre tout seul. Appuie sur **Installer**.\n4. Si la télé bloque, va dans les **Paramètres** qu'elle te propose et **autorise Downloader** à installer des applis, puis reviens et appuie sur **Installer**.\n5. C'est fini : **MetalFlix** apparaît dans tes applis ✅ Tu peux supprimer Downloader si tu veux."
+        },
+        {
+          "type": 12,
+          "items": [
+            {
+              "media": {
+                "url": "attachment://tv.gif"
+              }
+            }
+          ]
+        },
+        {
+          "type": 14,
+          "spacing": 1,
+          "divider": true
+        },
+        {
+          "type": 10,
+          "content": "### 🇹🇷 Nouvelle catégorie : Turc\nLes films et séries turcs ont maintenant leur propre genre."
+        },
+        {
+          "type": 12,
+          "items": [
+            {
+              "media": {
+                "url": "attachment://turc.gif"
+              }
+            }
+          ]
+        },
+        {
+          "type": 14,
+          "spacing": 1,
+          "divider": true
+        },
+        {
+          "type": 10,
+          "content": "### 📱 Et aussi\n- Sur téléphone, fais glisser la vedette du doigt pour passer d'un titre à l'autre.\n- Un nouveau lecteur, plus propre et plus simple."
+        },
+        {
+          "type": 12,
+          "items": [
+            {
+              "media": {
+                "url": "attachment://mobile.gif"
+              }
+            }
+          ]
+        },
+        {
+          "type": 14,
+          "spacing": 1,
+          "divider": true
+        },
+        {
+          "type": 10,
+          "content": "-# 100 % gratuit · compte facultatif · <https://yutsioff.github.io/metalflix/>"
+        }
+      ],
+      "spoiler": false
+    }
+  ],
+  "flags": 32768
+}

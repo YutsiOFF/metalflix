@@ -570,7 +570,7 @@ function render() {
     panel.innerHTML = `<div class="cloud-card">
       <div class="cloud-title">☁ Synchronisation</div>
       <p>Connecte-toi pour retrouver ton historique, tes progressions et ta liste sur PC, téléphone et télé.</p>
-      <button class="btn-crimson" type="button" data-cloud="login">Se connecter</button>
+      <button class="btn-crimson" type="button" data-cloud="login" data-tv-start>Se connecter</button>
       <button class="btn-glass" type="button" data-cloud="register">Créer un compte</button>
     </div>`;
   } else {

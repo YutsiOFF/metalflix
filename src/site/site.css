@@ -16,7 +16,8 @@
       --accent-green: #e5e7eb;
       --ease-out-expo: cubic-bezier(0.22, 1, 0.36, 1);
       --ease-spring: cubic-bezier(0.22, 1, 0.36, 1);
-      --header-h: 72px;
+      --safe-top: env(safe-area-inset-top, 0px);
+      --header-h: calc(72px + var(--safe-top));
       --radius-sm: 8px;
       --radius-md: 12px;
       --radius-lg: 16px;
@@ -2307,7 +2308,7 @@
     }
 
     @media (max-width: 600px) {
-      :root { --header-h: 62px; }
+      :root { --header-h: calc(62px + var(--safe-top)); }
       .account-label { display: none; }
       .account-btn { padding: 4px; }
       .hero-section {
@@ -2414,6 +2415,10 @@ html.is-tv .hero-backdrop { transform: none !important; transition: opacity 0.5s
 html.is-tv .hero-content, html.is-tv .detail-modal, html.is-tv .subview-panel { animation: none !important; }
 html.is-tv .modal-backdrop { background: rgba(0, 0, 0, 0.92); }
 html.is-tv .card-poster, html.is-tv .saga-card img, html.is-tv .brand-wordmark, html.is-tv .studio-svg, html.is-tv .studio-logo-img { transition: none !important; filter: none; }
+/* Logos des studios : blancs comme sur PC (sans ombre floue, trop coûteuse pour une box). */
+html.is-tv .studio-logo-img.mono-white,
+html.is-tv .studio-logo-img.disney-glow { filter: brightness(0) invert(1); }
+html.is-tv .studio-logo-img.invert-only { filter: invert(1); }
 html.is-tv .media-card, html.is-tv .top10-card, html.is-tv .saga-card, html.is-tv .studio-tile {
   transition: transform 0.16s ease-out !important;
   will-change: auto;
@@ -2563,3 +2568,15 @@ html.is-tv .mfp .glass-pill-btn { padding: 9px 16px; font-size: 0.9rem; }
 @media (max-width: 1024px) {
   #cloud-panel { width: 100%; }
 }
+
+
+/* ============================================================
+   iPhone (encoche / Dynamic Island) : le haut du site passe sous l'heure et la
+   batterie. On décale le contenu de la hauteur de la barre d'état ; la zone
+   reste noire derrière elle. Sans encoche, env() vaut 0 : rien ne change.
+   ============================================================ */
+.site-header { padding-top: var(--safe-top); }
+.search-topbar,
+.account-topbar { padding-top: calc(20px + var(--safe-top)); }
+.modal-backdrop { padding-top: max(clamp(12px, 3vw, 36px), calc(var(--safe-top) + 8px)); }
+.cloud-dialog { padding-top: max(20px, calc(var(--safe-top) + 8px)); }

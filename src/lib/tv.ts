@@ -41,6 +41,8 @@ export function isTvApp(): boolean {
 /** Les affiches : OK les ouvre, leurs petits boutons (lecture, ma liste) sont aussi dans la fiche. */
 const CARDS = ".mx-card, .mx-saga-card, .media-card, .top10-card, .saga-card";
 
+const SKIP = ".row-see-all, .hero-dot";
+
 const FOCUSABLE =
   'a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
@@ -76,6 +78,9 @@ function candidates(): HTMLElement[] {
   const out: HTMLElement[] = [];
   for (const el of scope().querySelectorAll<HTMLElement>(FOCUSABLE)) {
     if (el.classList.contains("mf-modal__backdrop")) continue;
+    // Petits liens « Voir tout » et points de la vedette : ils feraient une étape
+    // de plus entre deux rangées (la vedette défile toute seule).
+    if (el.matches(SKIP)) continue;
     // Les petits boutons dans une affiche (watchlist…) : la fiche les a aussi.
     if (!el.matches(CARDS) && el.closest(CARDS)) continue;
     const rect = el.getBoundingClientRect();
@@ -87,12 +92,17 @@ function candidates(): HTMLElement[] {
 
 type Dir = "left" | "right" | "up" | "down";
 
-/** Le plus proche dans la direction voulue, en pénalisant le décalage de côté. */
+/**
+ * Le plus proche dans la direction voulue.
+ * Haut / bas : d'abord la rangée la plus proche (comme Netflix), puis dans
+ * cette rangée l'élément le mieux aligné. Gauche / droite : le plus proche en
+ * pénalisant le décalage vertical.
+ */
 function nextIn(dir: Dir, from: HTMLElement, list: HTMLElement[]): HTMLElement | null {
   const a = from.getBoundingClientRect();
   const ax = a.left + a.width / 2;
   const ay = a.top + a.height / 2;
-  const scored: { el: HTMLElement; score: number }[] = [];
+  const scored: { el: HTMLElement; score: number; main: number; b: DOMRect }[] = [];
   for (const el of list) {
     if (el === from || from.contains(el) || el.contains(from)) continue;
     const b = el.getBoundingClientRect();
@@ -100,6 +110,9 @@ function nextIn(dir: Dir, from: HTMLElement, list: HTMLElement[]): HTMLElement |
     const by = b.top + b.height / 2;
     let main: number;
     let side: number;
+    // Gauche / droite restent dans la même rangée (sinon la croix d'une fiche
+    // « attrape » la flèche depuis un épisode).
+    if ((dir === "left" || dir === "right") && Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) < 4) continue;
     if (dir === "right") {
       if (bx <= ax + 2 || b.right <= a.right) continue;
       main = Math.max(0, b.left - a.right);
@@ -117,7 +130,35 @@ function nextIn(dir: Dir, from: HTMLElement, list: HTMLElement[]): HTMLElement |
       main = Math.max(0, a.top - b.bottom);
       side = Math.max(0, Math.max(a.left, b.left) - Math.min(a.right, b.right)) + Math.abs(bx - ax) * 0.3;
     }
-    scored.push({ el, score: main + side * 2 });
+    scored.push({ el, score: main + side * 2, main, b });
+  }
+  if (dir === "up" || dir === "down") {
+    // Pages en colonnes (genres de la recherche, menu du compte) : haut / bas
+    // restent dans la colonne où l'on est, tant qu'il y a quelque chose.
+    const column = from.closest("aside");
+    const inColumn = scored.filter(({ el }) => {
+      const other = el.closest("aside");
+      if (column) return other === column;
+      return !(other && other.parentElement?.contains(from));
+    });
+    const pool = inColumn.length ? inColumn : scored;
+    // Un élément très large (barre de recherche) : on vise son début, pas son milieu.
+    const refX = a.width > 420 ? a.left + 60 : ax;
+    // La rangée la plus proche : tout ce qui commence à peu près au même niveau.
+    const byMain = pool.slice().sort((x, y) => x.main - y.main);
+    for (const first of byMain) {
+      if (!styleOk(first.el)) continue;
+      const edge = dir === "down" ? first.b.top : first.b.bottom;
+      const band = pool.filter(
+        (item) => Math.abs((dir === "down" ? item.b.top : item.b.bottom) - edge) <= 28 || item.main <= first.main + 12,
+      );
+      band.sort((x, y) => {
+        const dx = (r: DOMRect) => Math.max(0, Math.max(a.left, r.left) - Math.min(a.right, r.right)) * 4 + Math.abs(r.left + r.width / 2 - refX);
+        return dx(x.b) - dx(y.b);
+      });
+      for (const { el } of band) if (styleOk(el)) return el;
+    }
+    return null;
   }
   scored.sort((x, y) => x.score - y.score);
   for (const { el } of scored) if (styleOk(el)) return el;
@@ -198,7 +239,14 @@ function onKey(event: KeyboardEvent) {
       box = box.parentElement;
     }
     const behavior: ScrollBehavior = event.repeat ? "auto" : "smooth";
-    if (box && box !== document.body) box.scrollBy({ top: step, behavior });
+    const area = scope();
+    if (area !== document) {
+      // Une fenêtre est ouverte : on fait défiler son contenu, jamais la page derrière.
+      if (!box || box === document.body || !(area as HTMLElement).contains(box)) {
+        box = (area as HTMLElement).scrollHeight > (area as HTMLElement).clientHeight + 4 ? (area as HTMLElement) : null;
+      }
+      box?.scrollBy({ top: step, behavior });
+    } else if (box && box !== document.body) box.scrollBy({ top: step, behavior });
     else window.scrollBy({ top: step, behavior });
   }
 }
@@ -229,7 +277,14 @@ export function mfBack(): boolean {
     escape();
     return true;
   }
-  if (appBack?.()) return true;
+  if (appBack?.()) {
+    // Retour à l'accueil : la sélection repart de « Lecture », jamais dans le vide.
+    window.setTimeout(() => {
+      const active = document.activeElement as HTMLElement | null;
+      if (!active || active === document.body || !visible(active)) firstOnScreen(candidates())?.focus({ preventScroll: true });
+    }, 180);
+    return true;
+  }
   if (window.scrollY > 200) {
     window.scrollTo({ top: 0, behavior: "smooth" });
     const first = firstOnScreen(candidates());
@@ -292,6 +347,8 @@ export function initTv(): void {
       // Retour à la page : on retrouve l'affiche d'où l'on venait.
       if (now === document && lastPageFocus?.isConnected && visible(lastPageFocus)) {
         lastPageFocus.focus({ preventScroll: true });
+        const r = lastPageFocus.getBoundingClientRect();
+        if (r.bottom < 60 || r.top > window.innerHeight - 40) lastPageFocus.scrollIntoView({ block: "center", inline: "nearest" });
         return;
       }
       const first = firstOnScreen(candidates());
@@ -309,6 +366,18 @@ export function initTv(): void {
   document.addEventListener("focusin", (event) => {
     if (scope() === document) lastPageFocus = event.target as HTMLElement;
   });
+
+  // Au démarrage : « Lecture » de la vedette est sélectionné d'office, la
+  // première flèche navigue déjà (pas d'appui « dans le vide »).
+  const started = Date.now();
+  const autoFocus = () => {
+    const active = document.activeElement;
+    if (active && active !== document.body) return;
+    const start = document.querySelector<HTMLElement>("[data-tv-start]");
+    if (start && scope() === document && visible(start)) start.focus({ preventScroll: true });
+    else if (Date.now() - started < 15000) window.setTimeout(autoFocus, 300);
+  };
+  window.setTimeout(autoFocus, 300);
 
   // Un clic à la souris (Fire TV avec souris, PC en ?tv=1) garde le contour discret.
   document.addEventListener("mousedown", () => document.documentElement.classList.add("is-tv-mouse"));

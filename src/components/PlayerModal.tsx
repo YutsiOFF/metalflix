@@ -1018,7 +1018,7 @@ export default function PlayerModal({
   const wake = () => {
     setAwake(true);
     if (sleepRef.current) window.clearTimeout(sleepRef.current);
-    sleepRef.current = window.setTimeout(() => setAwake(false), 3000);
+    sleepRef.current = window.setTimeout(() => setAwake(false), isTv() ? 4000 : 3000);
   };
 
   useEffect(
@@ -1078,8 +1078,14 @@ export default function PlayerModal({
         skip(-30);
         return;
       }
+      const wasHidden = !awake && play.playing;
       wake();
       if (inBar) return;
+      // Commandes cachées : OK les fait réapparaître (sans mettre en pause), comme Netflix.
+      if (wasHidden && (key === "Enter" || key === " ")) {
+        handled();
+        return;
+      }
       if (key === "ArrowLeft" || key === "ArrowRight") {
         handled();
         skip(key === "ArrowLeft" ? -10 : 10);
@@ -1104,22 +1110,26 @@ export default function PlayerModal({
     return () => document.removeEventListener("keydown", onKey);
   });
 
-  /** Télé : un bouton du lecteur est sélectionné (les commandes restent alors affichées). */
-  const [hudFocus, setHudFocus] = useState(false);
+  /**
+   * Télé : se déplacer entre les boutons du lecteur garde les commandes
+   * affichées ; quand elles s'endorment, la sélection est relâchée pour que la
+   * prochaine touche les rappelle au lieu d'agir sur un bouton invisible.
+   */
   useEffect(() => {
     if (!isTv()) return;
-    const sync = () => {
-      const active = document.activeElement as HTMLElement | null;
-      setHudFocus(Boolean(active && active !== document.body && active.closest(".mfp")));
+    const onFocus = (event: FocusEvent) => {
+      if ((event.target as HTMLElement | null)?.closest?.(".mfp")) wake();
     };
-    const later = () => window.setTimeout(sync, 0);
-    document.addEventListener("focusin", sync);
-    document.addEventListener("focusout", later);
-    return () => {
-      document.removeEventListener("focusin", sync);
-      document.removeEventListener("focusout", later);
-    };
+    document.addEventListener("focusin", onFocus);
+    return () => document.removeEventListener("focusin", onFocus);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  /** La lecture démarre (ou reprend) : les commandes partent d'elles-mêmes après quelques secondes. */
+  useEffect(() => {
+    if (play.playing) wake();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [play.playing]);
 
   const toggleMute = () => {
     const video = videoRef.current;
@@ -1607,6 +1617,12 @@ export default function PlayerModal({
   type Pop = "subs" | "quality" | "cast" | "source" | "lang" | null;
   const [pop, setPop] = useState<Pop>(null);
   const [drawer, setDrawer] = useState(false);
+  // Télé : commandes endormies = sélection relâchée (la prochaine touche les rappelle).
+  useEffect(() => {
+    if (!isTv() || awake || !play.playing || pop || drawer) return;
+    const active = document.activeElement as HTMLElement | null;
+    if (active && active.closest(".mfp .hud-top, .mfp .hud-bottom")) active.blur();
+  }, [awake, play.playing, pop, drawer]);
   const [drawerSeason, setDrawerSeason] = useState(season);
   useEffect(() => {
     if (drawer) setDrawerSeason(season);
@@ -1889,7 +1905,7 @@ export default function PlayerModal({
         )
       : [];
 
-  const hudHidden = ownVideo && !awake && play.playing && !pop && !drawer && !upVisible && !hudFocus;
+  const hudHidden = ownVideo && !awake && play.playing && !pop && !drawer && !upVisible;
   const pauseVisible =
     ownVideo && !play.playing && !castDevice && !upVisible && !pop && !drawer && (play.current > 0.5 || blocked);
   const introVisible =

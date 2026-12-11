@@ -46,6 +46,12 @@ await test("mauvais mot de passe refusé, bon accepté", async () => {
   const ok = await call("/api/login", { method: "POST", body: { username: user, key: k1 }, ip: "2.2.2.2" });
   assert.equal(ok.status, 200);
 });
+await test("une famille derrière la même box : 15 connexions réussies passent", async () => {
+  for (let i = 0; i < 15; i += 1) {
+    const r = await call("/api/login", { method: "POST", body: { username: user, key: k1 }, ip: "7.7.7.7" });
+    assert.equal(r.status, 200);
+  }
+});
 await test("limite de tentatives : 10 / 15 min / IP", async () => {
   let last;
   for (let i = 0; i < 11; i += 1) last = await call("/api/login", { method: "POST", body: { username: user, key: key() }, ip: "9.9.9.9" });

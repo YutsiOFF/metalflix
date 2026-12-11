@@ -9,7 +9,8 @@
          ============================================================ */
       const TMDB_API_KEY = '96abd37471b06f5450f26f4d1a2ee7fa';
       const TMDB_BASE = 'https://api.themoviedb.org/3';
-      const IMG_POSTER = 'https://image.tmdb.org/t/p/w500';
+      // Sur télé, des affiches plus légères (w342) : défilement plus fluide sur les box.
+      const IMG_POSTER = document.documentElement.classList.contains('is-tv') ? 'https://image.tmdb.org/t/p/w342' : 'https://image.tmdb.org/t/p/w500';
       const IMG_BACKDROP = 'https://image.tmdb.org/t/p/w1280';
       const IMG_STILL = 'https://image.tmdb.org/t/p/w400';
       const TODAY_ISO = new Date().toISOString().slice(0, 10);
@@ -558,7 +559,11 @@
 
         renderHeroContent();
         if (heroTimer) clearInterval(heroTimer);
-        heroTimer = setInterval(() => setHeroSlide((heroIdx + 1) % heroItems.length), 7500);
+        heroTimer = setInterval(() => {
+          // Télé : la vedette ne change plus quand on est descendu dans les rangées (moins de travail pour la box).
+          if (IS_TV && window.scrollY > 120) return;
+          setHeroSlide((heroIdx + 1) % heroItems.length);
+        }, 7500);
       }
 
       function setHeroSlide(idx) {
@@ -2423,7 +2428,11 @@
             if (Math.abs(dx) < min || Math.abs(dx) < Math.abs(dy) * 1.2) return;
             setHeroSlide((heroIdx + (dx < 0 ? 1 : -1) + heroItems.length) % heroItems.length);
             if (heroTimer) clearInterval(heroTimer);
-            heroTimer = setInterval(() => setHeroSlide((heroIdx + 1) % heroItems.length), 7500);
+            heroTimer = setInterval(() => {
+          // Télé : la vedette ne change plus quand on est descendu dans les rangées (moins de travail pour la box).
+          if (IS_TV && window.scrollY > 120) return;
+          setHeroSlide((heroIdx + 1) % heroItems.length);
+        }, 7500);
           }, { passive: true });
         })();
 
