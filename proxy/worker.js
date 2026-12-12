@@ -683,7 +683,7 @@ export default {
       });
     }
 
-if (path.startsWith("/p/")) return playerPage(url);
+if (path.startsWith("/p/")) return playerPage(url);
     if (path === "/yt") return trailer(url);
     if (path === "/as/info") return asInfo(url);
     if (path.startsWith("/as/p/")) return asPlayer(url);

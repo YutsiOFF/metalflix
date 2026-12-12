@@ -66,6 +66,8 @@ export function playerUrl({ id, type, lang, season = 1, episode = 1, autoplay = 
 export interface MoviezStream {
   hls: string;
   duration: number | null;
+  /** `file` quand la source est un MP4 direct : lecture native, sans hls.js. */
+  kind?: "hls" | "file";
 }
 
 /**

@@ -1,0 +1,68 @@
+# LooStream + MediaFlow + service MetalFlix + reverse proxy.
+# Le port 7002 de l'addon reste sur le réseau Docker : aucune publication.
+
+services:
+  loostream:
+    # Remplacer par le tag publié par github.com/Loo-stick/loostream.
+    image: ghcr.io/loo-stick/loostream:latest
+    container_name: loostream
+    env_file: .env
+    environment:
+      MODE: "LOCAL;MFP"
+      USE_LOCAL_PROXY: "true"
+      AUTO_WHITELIST: "true"
+      ACCESS_KEY: ${ACCESS_KEY}
+      TMDB_API_KEY: ${TMDB_API_KEY}
+      MEDIAFLOW_URL: ${MEDIAFLOW_URL:-http://mediaflow:8888}
+      MEDIAFLOW_PASSWORD: ${MEDIAFLOW_PASSWORD:-}
+      PORT: "7002"
+    expose:
+      - "7002"          # interne uniquement : pas de "ports:"
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:7002/manifest.json >/dev/null || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 40s
+
+  mediaflow:
+    image: mhdzumair/mediaflow-proxy:latest
+    container_name: mediaflow
+    environment:
+      API_PASSWORD: ${MEDIAFLOW_PASSWORD:-}
+      PORT: "8888"
+    expose:
+      - "8888"
+    restart: unless-stopped
+
+  metalflix:
+    build: .
+    container_name: metalflix-loostream
+    env_file: .env
+    environment:
+      PORT: "7000"
+      LOOSTREAM_URL: "http://loostream:7002"
+      LOOSTREAM_ACCESS_KEY: ${ACCESS_KEY}
+      MAP_PATH: /app/config/metalflix-map.json
+      RETIRED_PATH: /app/config/metalflix-retired.json
+    volumes:
+      - ./config:/app/config      # la carte des numéros survit aux redémarrages
+    expose:
+      - "7000"
+    depends_on:
+      loostream:
+        condition: service_healthy
+    restart: unless-stopped
+
+  proxy:
+    image: nginx:1.27-alpine
+    container_name: metalflix-proxy
+    ports:
+      - "8080:80"                 # passer 80/443 si le domaine pointe ici
+    volumes:
+      - ./nginx/loostream.conf:/etc/nginx/conf.d/default.conf:ro
+    depends_on:
+      - metalflix
+      - loostream
+    restart: unless-stopped

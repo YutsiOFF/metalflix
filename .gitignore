@@ -25,5 +25,6 @@ proxy/*.ts
 proxy/dev.log
 proxy/stream*.json
 
-# Comptes (wrangler local)
-accounts/.wrangler/
+# LooStream cloné en local (addon + node_modules + clés)
+loostream/addon/
+loostream/.env

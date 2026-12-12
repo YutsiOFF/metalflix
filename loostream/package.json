@@ -1,0 +1,15 @@
+{
+  "name": "metalflix-loostream",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "LooStream (addon Stremio) → MetalFlix : résolution, relais de flux et page lecteur autonome.",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "start": "node server.mjs",
+    "test": "node test/check.mjs",
+    "demo": "node test/demo.mjs"
+  }
+}

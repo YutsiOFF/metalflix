@@ -24,6 +24,7 @@ import {
   type MoviezLang,
   type MoviezStream,
 } from "../lib/moviez";
+import { fetchSources as fetchLoostreamSources, type LoostreamSource } from "../lib/loostream";
 import {
   castReady,
   castStream,
@@ -198,6 +199,11 @@ export default function PlayerModal({
   const [notice, setNotice] = useState("");
   /** La playlist MetalFlix-2 n'a pas pu être lue : l'iframe du moteur reprend. */
   const [mf2Fail, setMf2Fail] = useState(false);
+  /** Sources LooStream du titre (MetalFlix-3 … MetalFlix-12). */
+  const [lsList, setLsList] = useState<LoostreamSource[]>([]);
+  const [lsPick, setLsPick] = useState(0);
+  /** Titre de la liste affichée : une liste appartient toujours à un seul titre. */
+  const lsFilm = useRef<number | null>(null);
 
   /**
    * Ce que le `<video>` joue. MetalFlix-2 publie une playlist HLS : quand
@@ -220,10 +226,22 @@ export default function PlayerModal({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [server, mf2, mf2Fail]);
 
-  /** Le flux actif : celui de Moviez, ou celui résolu pour MetalFlix-2. */
+  /**
+   * LooStream : la source choisie passe par le relais et se lit dans NOTRE
+   * lecteur — même surface, mêmes contrôles que MetalFlix, aucune iframe.
+   */
+  const lsStream = useMemo<MoviezStream | null>(() => {
+    if (server !== "loostream") return null;
+    const entry = lsList[lsPick];
+    if (!entry?.stream) return null;
+    return { hls: entry.stream, duration: null, kind: entry.kind };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [server, lsList, lsPick]);
+
+  /** Le flux actif : Moviez, MetalFlix-2, ou la source LooStream choisie. */
   const stream = useMemo(
-    () => (server === "metalflix2" ? mf2Stream : source),
-    [server, mf2Stream, source],
+    () => (server === "metalflix2" ? mf2Stream : server === "loostream" ? lsStream : source),
+    [server, mf2Stream, lsStream, source],
   );
   const [sourceFail, setSourceFail] = useState(false);
   // True when the failure is not an outage: the source holds no file (yet).
@@ -514,8 +532,44 @@ export default function PlayerModal({
   }, [isSama, subject.id, subject.title, subject.type]);
 
   // Une lecture VFStream compte aussi, même quand Moviez ne sert pas le titre.
+  // Les sources du titre sont lues une fois, puis gardées pour le sélecteur.
+  useEffect(() => {
+    if (subject.type !== "movie" || subject.anime) {
+      setLsList([]);
+      lsFilm.current = null;
+      return;
+    }
+    if (lsFilm.current !== subject.id) {
+      lsFilm.current = subject.id;
+      setLsList([]);
+      setLsPick(0);
+    }
+    let alive = true;
+    void fetchLoostreamSources({ id: subject.id, type: "movie" })
+      .then((list) => {
+        if (!alive) return;
+        setLsList(list);
+        setLsPick((value) => (value < list.length ? value : 0));
+      })
+      // Une panne passagère ne doit pas vider la liste : on garde celle du titre.
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [subject.id, subject.type, subject.anime]);
+
+  const lsSource = lsList[lsPick]?.label ?? "";
+
   const playing =
-    server === "vfstream" ? vf.state === "ready" : server === "metalflix2" ? mf2.state === "ready" : status === "ready";
+    server === "vfstream"
+      ? vf.state === "ready"
+      : server === "metalflix2"
+        ? mf2.state === "ready"
+        : server === "loostream"
+          ? Boolean(stream)
+          : status === "ready";
+
+  
   useEffect(() => {
     if (!playing || stage !== "play") return;
     const signature = `${subject.id}:${season}:${episode}`;
@@ -682,6 +736,12 @@ export default function PlayerModal({
         setMf2Fail(true);
         return;
       }
+      // LooStream : le jeton est frais à chaque résolution ; une source morte
+      // ne se répare pas. On propose la suivante.
+      if (serverRef.current === "loostream") {
+        setSourceFail(true);
+        return;
+      }
       revive();
     };
 
@@ -699,6 +759,20 @@ export default function PlayerModal({
       video.addEventListener("error", reviveOnce);
       return () => {
         video.removeEventListener("error", reviveOnce);
+        video.removeAttribute("src");
+        video.load();
+      };
+    }
+
+    // Source LooStream « fichier » (MP4) : le navigateur la lit seul, hls.js
+    // n'a rien à démultiplexer.
+    if (stream.kind === "file") {
+      const onFileError = () => reviveOnce();
+      video.addEventListener("error", onFileError);
+      video.src = stream.hls;
+      video.play().catch(() => setBlocked(true));
+      return () => {
+        video.removeEventListener("error", onFileError);
         video.removeAttribute("src");
         video.load();
       };
@@ -1905,6 +1979,11 @@ export default function PlayerModal({
         )
       : [];
 
+  // LooStream ne s'affiche pas sous son nom : ses sources numérotées prennent
+  // sa place dans la liste des serveurs.
+  const serverChoices = serverOptions.filter((provider) => provider.id() !== "loostream");
+  const serverMenuSize = serverChoices.length + (lsList.length ? 1 : 0);
+
   const hudHidden = ownVideo && !awake && play.playing && !pop && !drawer && !upVisible;
   const pauseVisible =
     ownVideo && !play.playing && !castDevice && !upVisible && !pop && !drawer && (play.current > 0.5 || blocked);
@@ -2035,6 +2114,26 @@ export default function PlayerModal({
               setMf2Force((value) => value + 1);
             }}
           />
+        ) : null}
+
+        {server === "loostream" && sourceFail ? (
+          stateBox(
+            <>
+              <h3>{lsSource || "Cette source"} ne répond pas</h3>
+              <p>Le flux n&apos;a pas démarré. Passe à la source suivante.</p>
+              <div className="mfp-state-actions">
+                {pill(
+                  "Source suivante",
+                  () => {
+                    setSourceFail(false);
+                    setLsPick((value) => Math.min(value + 1, Math.max(0, lsList.length - 1)));
+                  },
+                  true,
+                )}
+                {pill("Revenir à MetalFlix", () => setServer("moviez"))}
+              </div>
+            </>,
+          )
         ) : null}
 
         {/* États : chargement, indisponible, erreurs — mêmes actions qu'avant. */}
@@ -2289,18 +2388,20 @@ export default function PlayerModal({
                 </div>
               </div>
             ) : null}
-            {serverOptions.length > 1 ? (
+            {serverMenuSize > 1 ? (
               <div className="popover-wrap">
                 <button type="button" className="glass-pill-btn" onClick={() => setPop(pop === "source" ? null : "source")}>
                   <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2">
                     <rect x="2" y="3" width="20" height="7" rx="2" />
                     <rect x="2" y="14" width="20" height="7" rx="2" />
                   </svg>
-                  <span className="hide-sm">{providerOf(server)?.label() ?? "Serveur"}</span>
+                  <span className="hide-sm">
+                    {server === "loostream" ? lsSource || "Serveur" : providerOf(server)?.label() ?? "Serveur"}
+                  </span>
                 </button>
                 <div className={`popover-menu down${pop === "source" ? " open" : ""}`}>
                   <div className="pop-title">Serveur</div>
-                  {serverOptions.map((provider) => (
+                  {serverChoices.map((provider) => (
                     <button
                       key={provider.id()}
                       type="button"
@@ -2312,6 +2413,22 @@ export default function PlayerModal({
                       }}
                     >
                       <span>{provider.label()}</span>
+                    </button>
+                  ))}
+                  {lsList.map((entry, index) => (
+                    <button
+                      key={entry.label}
+                      type="button"
+                      className={`pop-option${server === "loostream" && lsPick === index ? " selected" : ""}`}
+                      onClick={() => {
+                        setNotice("");
+                        setSourceFail(false);
+                        setLsPick(index);
+                        setServer("loostream");
+                        setPop(null);
+                      }}
+                    >
+                      <span>{entry.label}</span>
                     </button>
                   ))}
                   {server === "vfstream" && vf.state === "ready" && vf.title ? (

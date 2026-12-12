@@ -19,6 +19,19 @@ export default defineConfig({
       renderLegacyChunks: true,
     }),
   ],
+  /**
+   * Le player LooStream est servi par son propre service (Docker, port 7000).
+   * Ce proxy reproduit le reverse proxy de production : /player et /api/…
+   * restent sur la même origine, donc l'iframe est same-origin en dev aussi.
+   */
+  server: {
+    proxy: {
+      "/player": { target: "http://127.0.0.1:7000", changeOrigin: false },
+      "/embed": { target: "http://127.0.0.1:7000", changeOrigin: false },
+      "/api/resolve": { target: "http://127.0.0.1:7000", changeOrigin: false },
+      "/api/stream": { target: "http://127.0.0.1:7000", changeOrigin: false },
+    },
+  },
   build: {
     outDir: "dist",
     // Smart TV browsers lag years behind desktop Chrome: transpile the syntax

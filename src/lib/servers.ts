@@ -6,8 +6,11 @@
  * les autres serveurs.
  */
 import { health, resolveFilm, type PlaybackFilm, type ProviderHealth, type Resolution } from "./metalflix2";
+import { LOOSTREAM_ENABLED } from "./loostream";
 
-export type ServerId = "moviez" | "vfstream" | "metalflix2";
+export { LOOSTREAM_ENABLED };
+
+export type ServerId = "moviez" | "vfstream" | "metalflix2" | "loostream";
 
 export interface ServerFilm extends PlaybackFilm {
   type: "movie" | "series";
@@ -40,13 +43,6 @@ const moviezProvider: PlaybackProvider = {
   supports: () => true,
 };
 
-const vfstreamProvider: PlaybackProvider = {
-  id: () => "vfstream",
-  label: () => "VFStream",
-  enabled: () => true,
-  supports: (film) => film.type === "movie" && !film.anime,
-};
-
 const metalflix2Provider: PlaybackProvider = {
   id: () => "metalflix2",
   label: () => "MetalFlix-2",
@@ -58,8 +54,21 @@ const metalflix2Provider: PlaybackProvider = {
   health,
 };
 
-/** Ordre du sélecteur : MetalFlix, puis VFStream, puis MetalFlix-2. */
-export const SERVERS: PlaybackProvider[] = [moviezProvider, vfstreamProvider, metalflix2Provider];
+/**
+ * LooStream : addon auto-hébergé, rendu par notre page /player. Le sélecteur de
+ * sources (MetalFlix-3 … MetalFlix-12) vit dans cette page, pas ici.
+ * `VITE_LOOSTREAM=0` le retire du sélecteur.
+ */
+const loostreamProvider: PlaybackProvider = {
+  id: () => "loostream",
+  label: () => "LooStream",
+  enabled: () => LOOSTREAM_ENABLED,
+  // Le relais et le lecteur du site sont faits pour les films.
+  supports: (film) => film.type === "movie" && !film.anime,
+};
+
+/** Ordre du sélecteur : MetalFlix, MetalFlix-2, puis LooStream. */
+export const SERVERS: PlaybackProvider[] = [moviezProvider, metalflix2Provider, loostreamProvider];
 
 export function providerOf(id: ServerId): PlaybackProvider {
   return SERVERS.find((provider) => provider.id() === id) ?? moviezProvider;

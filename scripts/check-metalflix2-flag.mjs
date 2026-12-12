@@ -1,6 +1,7 @@
 /**
- * Vérifie le feature flag du registre : `VITE_METALFLIX2=0` doit retirer
- * « MetalFlix-2 » du sélecteur, sans casser les deux autres serveurs.
+ * Vérifie les feature flags du registre : `VITE_METALFLIX2=0` retire
+ * « MetalFlix-2 », `VITE_LOOSTREAM=0` retire « LooStream », sans casser les
+ * serveurs qui restent.
  *
  * `node scripts/check-metalflix2-flag.mjs`
  */
@@ -13,8 +14,9 @@ const here = dirname(fileURLToPath(import.meta.url));
 const root = resolve(here, "..");
 const { build } = await import("esbuild");
 
-async function registry(flag) {
-  const out = join(tmpdir(), `servers-${flag}-${process.pid}.mjs`);
+async function registry(env = {}) {
+  const tag = Object.keys(env).length ? Object.values(env).join("-") : "defaut";
+  const out = join(tmpdir(), `servers-${tag}-${Math.random().toString(36).slice(2)}.mjs`);
   await build({
     absWorkingDir: root,
     entryPoints: ["src/lib/servers.ts"],
@@ -24,7 +26,7 @@ async function registry(flag) {
     outfile: out,
     logLevel: "warning",
     // Vite remplace `import.meta.env` au build : on fait pareil ici.
-    define: { "import.meta.env": flag === null ? "{}" : `{"VITE_METALFLIX2":${JSON.stringify(flag)}}` },
+    define: { "import.meta.env": JSON.stringify(env) },
   });
   return import(pathToFileURL(out).href);
 }
@@ -39,23 +41,43 @@ const check = (ok, message) => {
   if (!ok) failures += 1;
 };
 
-const on = await registry(null);
-check(JSON.stringify(labels(on)) === JSON.stringify(["MetalFlix", "VFStream", "MetalFlix-2"]), `flag absent → ${JSON.stringify(labels(on))}`);
-
-const off = await registry("0");
-check(JSON.stringify(labels(off)) === JSON.stringify(["MetalFlix", "VFStream"]), `flag à 0 → ${JSON.stringify(labels(off))}`);
-
-check(off.METALFLIX2_ENABLED === false && on.METALFLIX2_ENABLED === true, "l'état du flag est exposé au lecteur");
+const on = await registry();
 check(
-  off.nextServer("metalflix2", film) === "moviez",
-  `bascule automatique en dernier recours → ${off.nextServer("metalflix2", film)}`,
+  JSON.stringify(labels(on)) === JSON.stringify(["MetalFlix", "MetalFlix-2", "LooStream"]),
+  `flags absents → ${JSON.stringify(labels(on))}`,
+);
+
+const offMf2 = await registry({ VITE_METALFLIX2: "0" });
+check(
+  JSON.stringify(labels(offMf2)) === JSON.stringify(["MetalFlix", "LooStream"]),
+  `VITE_METALFLIX2=0 → ${JSON.stringify(labels(offMf2))}`,
+);
+
+const offLs = await registry({ VITE_LOOSTREAM: "0" });
+check(
+  JSON.stringify(labels(offLs)) === JSON.stringify(["MetalFlix", "MetalFlix-2"]),
+  `VITE_LOOSTREAM=0 → ${JSON.stringify(labels(offLs))}`,
+);
+
+check(offMf2.METALFLIX2_ENABLED === false && on.METALFLIX2_ENABLED === true, "l'état du flag MetalFlix-2 est exposé");
+check(offLs.LOOSTREAM_ENABLED === false && on.LOOSTREAM_ENABLED === true, "l'état du flag LooStream est exposé");
+check(
+  offMf2.nextServer("metalflix2", film) === "moviez",
+  `serveur désactivé : bascule en dernier recours → ${offMf2.nextServer("metalflix2", film)}`,
 );
 check(
-  on.SERVERS.map((provider) => provider.label()).join("|") === "MetalFlix|VFStream|MetalFlix-2",
+  on.nextServer("metalflix2", film) === "loostream",
+  `bascule automatique vers le serveur suivant → ${on.nextServer("metalflix2", film)}`,
+);
+check(
+  on.nextServer("loostream", film) === "moviez",
+  `dernier serveur → retour au premier (${on.nextServer("loostream", film)})`,
+);
+check(
+  on.SERVERS.map((provider) => provider.label()).join("|") === "MetalFlix|MetalFlix-2|LooStream",
   `ordre conservé → ${on.SERVERS.map((provider) => provider.label()).join(" > ")}`,
 );
 
-// Le module ne doit pas embarquer de secret ni d'identifiant d'API.
-writeFileSync(join(tmpdir(), "metalflix2-flag.log"), `${JSON.stringify(labels(on))}\n${JSON.stringify(labels(off))}\n`);
+writeFileSync(join(tmpdir(), "metalflix2-flag.log"), `${JSON.stringify(labels(on))}\n${JSON.stringify(labels(offMf2))}\n`);
 console.log(`\n${failures ? `${failures} contrôle(s) en échec` : "tous les contrôles passent"}\n`);
 process.exit(failures ? 1 : 0);
