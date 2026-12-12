@@ -1,5 +1,5 @@
 // End-to-end check of the Anime-Sama player: page → master → variant → segment.
-const PROXY = "https://site-23c9d24b0ff64195bb28e22f1e3c60f2.freebuff.page";
+const PROXY = "https://metalflix-player.yutsi-metalflix.workers.dev";
 
 async function check(label, path) {
   const started = Date.now();

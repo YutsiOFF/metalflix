@@ -789,20 +789,41 @@ async function doodFile(pageUrl, html) {
   return { kind: "mp4", url: `${prefix}${random}?token=${token}&expiry=${Date.now()}` };
 }
 
+/** Fichier de publicité mis dans la page : jamais le film. */
+const FB_AD_FILE = /(promo|taunt|advert|banner|preview|trailer|\/ads?\/|intro)/i;
+
+/** Toutes les adresses de fichier d'une page, la meilleure d'abord. */
+function fbCandidates(html) {
+  const decoded = unpack(html);
+  const found = [];
+  const push = (url) => {
+    if (!url) return;
+    const clean = url.replace(/\\\//g, "/");
+    if (!/^https?:\/\//.test(clean)) return;
+    if (!/\.(mp4|m3u8)/i.test(clean)) return;
+    if (FB_AD_FILE.test(clean)) return;
+    if (!found.includes(clean)) found.push(clean);
+  };
+
+  // La configuration empaquetée nomme le fichier explicitement.
+  for (const source of [decoded, html]) {
+    if (!source) continue;
+    for (const [, url] of source.matchAll(/(?:file|src|source)\s*:\s*["']([^"']+)["']/gi)) push(url);
+  }
+  // Puis toutes les adresses écrites en clair.
+  for (const source of [decoded, html]) {
+    if (!source) continue;
+    for (const [url] of source.matchAll(/https?:\\?\/\\?\/[^"'\\\s]+?\.(?:mp4|m3u8)[^"'\\\s]*/gi)) push(url);
+  }
+  return found;
+}
+
 /** Page d'un hébergeur → le fichier qu'elle cache (HLS ou MP4 progressif). */
 async function fbExtract(pageUrl, html) {
-  // 1. Une playlist est parfois écrite telle quelle.
-  const hls = /https?:\/\/[^"'\\\s]+?\.m3u8[^"'\\\s]*/.exec(html);
-  if (hls) return { kind: "hls", url: hls[0] };
-
-  // 2. uqload et ses miroirs : la configuration est empaquetée.
-  const decoded = unpack(html);
-  if (decoded) {
-    const file =
-      /file\s*:\s*["']([^"']+)["']/.exec(decoded) ||
-      /src\s*:\s*["']([^"']+\.(?:mp4|m3u8)[^"']*)["']/.exec(decoded) ||
-      /(https?:\/\/[^"'\s]+?\.(?:mp4|m3u8)[^"'\s]*)/.exec(decoded);
-    if (file) return { kind: /\.m3u8/.test(file[1]) ? "hls" : "mp4", url: file[1] };
+  const candidates = fbCandidates(html);
+  if (candidates.length) {
+    const url = candidates[0];
+    return { kind: /\.m3u8/i.test(url) ? "hls" : "mp4", url };
   }
 
   // 3. Doodstream.
@@ -844,24 +865,64 @@ async function frembedFile(id, slot) {
     referer: `${FB_ORIGIN}/films?id=${id}`,
     accept: "text/html,application/xhtml+xml,*/*",
   };
-  // Un hébergeur qui ne répond pas ne doit pas laisser le lecteur en attente.
+  // Certains hébergeurs servent d'abord une page de publicité : on retente.
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    try {
+      // Un hébergeur qui ne répond pas ne doit pas laisser le lecteur en attente.
+      const res = await fetch(
+        `${FB_ORIGIN}/api/stream?type=movie&tmdb=${id}&server=${encodeURIComponent(slot)}`,
+        { headers, redirect: "follow", signal: AbortSignal.timeout(14000) },
+      );
+      const pageUrl = res.url;
+      const html = await res.text();
+      const extracted = html ? await fbExtract(pageUrl, html) : null;
+      if (extracted) {
+        const payload = {
+          ...extracted,
+          // Le fichier n'accepte que les requêtes de son propre site.
+          referer: `${new URL(pageUrl).origin}/`,
+          host: new URL(pageUrl).hostname,
+        };
+        fbCache.set(cacheKey, { at: Date.now(), data: payload });
+        return payload;
+      }
+    } catch (error) {
+      if (attempt === 2) throw error;
+    }
+    // Page de publicité : on laisse passer un instant et on redemande.
+    await new Promise((resolve) => setTimeout(resolve, 500));
+  }
+  return null;
+}
+
+/**
+ * Adresse de la page de l'hébergeur, sans la charger : Frembed redirige vers
+ * elle, et le navigateur du spectateur saura la lire là où le relais échoue.
+ */
+async function frembedHostPage(id, slot) {
+  const headers = {
+    "user-agent": FB_UA,
+    referer: `${FB_ORIGIN}/films?id=${id}`,
+    accept: "text/html,application/xhtml+xml,*/*",
+  };
   const res = await fetch(
     `${FB_ORIGIN}/api/stream?type=movie&tmdb=${id}&server=${encodeURIComponent(slot)}`,
-    { headers, redirect: "follow", signal: AbortSignal.timeout(14000) },
+    { headers, redirect: "manual", signal: AbortSignal.timeout(12000) },
   );
-  const pageUrl = res.url;
-  const html = await res.text();
-  const extracted = html ? await fbExtract(pageUrl, html) : null;
-  const payload = extracted
-    ? {
-        ...extracted,
-        // Le fichier n'accepte que les requêtes de son propre site.
-        referer: `${new URL(pageUrl).origin}/`,
-        host: new URL(pageUrl).hostname,
-      }
-    : null;
-  fbCache.set(cacheKey, { at: Date.now(), data: payload });
-  return payload;
+  const location = res.headers.get("location") || "";
+  return /^https?:\/\//i.test(location) ? location : "";
+}
+
+/** Page de secours : l'hébergeur joue lui-même, dans notre cadre. */
+function fbHostFrame(hostUrl) {
+  return new Response(
+    `<!doctype html><html lang="fr"><head><meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1"/><title>MetalFlix</title>
+<style>html,body{margin:0;height:100%;background:#08090b}iframe{display:block;width:100%;height:100%;border:0}</style>
+</head><body><iframe src="${hostUrl}" allow="autoplay; fullscreen; encrypted-media; picture-in-picture"
+allowfullscreen referrerpolicy="origin"></iframe></body></html>`,
+    { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" } },
+  );
 }
 
 /** Le fichier, en JSON (vérification et dépannage). */
@@ -902,10 +963,22 @@ async function frembedPlayer(url) {
 
   if (!/^[a-z0-9]{2,20}$/i.test(id) || !/^link[1-7](vostfr|vo)?$/i.test(slot)) return page(null);
   try {
-    return page(await frembedFile(id, slot));
+    const file = await frembedFile(id, slot);
+    if (file) return page(file);
   } catch {
-    return page(null);
+    /* Hébergeur muet depuis ce relais : on tente la page d'origine. */
   }
+
+  // Le relais n'a pas pu lire le fichier (souvent un hébergeur qui réserve les
+  // adresses de centre de données). C'est le navigateur du spectateur qui ouvre
+  // alors la page de l'hébergeur — dans notre cadre, jamais hors du site.
+  try {
+    const hostUrl = await frembedHostPage(id, slot);
+    if (hostUrl) return fbHostFrame(hostUrl);
+  } catch {
+    /* Rien à ouvrir : le message ci-dessous reste juste. */
+  }
+  return page(null);
 }
 
 export default {

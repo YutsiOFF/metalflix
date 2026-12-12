@@ -601,7 +601,10 @@ export default function PlayerModal({
         setFbPick((value) => (value < list.length ? value : 0));
       })
       // Une panne passagère ne doit pas vider la liste : on garde celle du titre.
-      .catch(() => {});
+      // Mais un relais qui ignore ces routes, lui, se voit tout de suite.
+      .catch(() => {
+        if (alive) setNotice("Serveurs MetalFlix-3+ indisponibles : le relais doit être redéployé.");
+      });
     return () => {
       alive = false;
     };
