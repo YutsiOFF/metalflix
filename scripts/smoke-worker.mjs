@@ -1,9 +1,10 @@
-// Contrôle après déploiement : le relais public sert-il vraiment MetalFlix-3 ?
+// Contrôle après déploiement : le relais public sert-il vraiment MetalFlix-3
+// et MetalFlix - 4 ?
 //
 // Sans ce test, un Worker resté sur une ancienne version rend le site muet pour
-// le serveur 3, sans que la publication échoue. Le script demande les 1 024
+// un serveur, sans que la publication échoue. Le script demande les 1 024
 // premiers octets d'un film et d'un épisode connus, et exige un 206 vidéo pour
-// les deux.
+// chacun.
 //
 // Run: node scripts/smoke-worker.mjs
 // Base modifiable pour un test local : PLAYER_PROXY=http://127.0.0.1:8787
@@ -17,6 +18,10 @@ const targets = [
   {
     name: "série Breaking Bad S1E1",
     url: `${base}/api/stream/metalflix3/media?title=Breaking%20Bad&year=2008&tmdbId=1396&type=series&season=1&episode=1`,
+  },
+  {
+    name: "film Malfaisante (MetalFlix - 4)",
+    url: `${base}/api/stream/metalflix4/media?slug=999999-malfaisante&title=Malfaisante&year=2026&type=movie`,
   },
 ];
 

@@ -285,10 +285,39 @@ export default function PlayerModal({
     };
   }, [miawActive, subject.id, subject.title, subject.year, subject.type, season, episode]);
 
-  /** Le flux actif : Moviez, la playlist MetalFlix-2, ou le MP4 miaw. */
+  /**
+   * MetalFlix - 4 : purstream est une source de films uniquement. Le Worker
+   * résout l'ID, demande l'API et relaie le MP4 ; le navigateur ne peut pas
+   * suivre la 302 seule (le CDN refuse le référent du site).
+   */
+  const mf4Active = server === "metalflix4";
+  const mf4Stream = useMemo<MoviezStream | null>(() => {
+    if (!mf4Active || !PLAYER_PROXY) return null;
+    const params = new URLSearchParams({
+      slug: subject.slug ?? "",
+      title: subject.title,
+      year: subject.year ? String(subject.year) : "",
+      tmdbId: String(subject.id),
+      type: "movie",
+    });
+    return {
+      hls: `${PLAYER_PROXY}/api/stream/metalflix4/media?${params.toString()}`,
+      duration: null,
+      kind: "file",
+    };
+  }, [mf4Active, subject.id, subject.slug, subject.title, subject.year]);
+
+  /** Le flux actif : Moviez, la playlist MetalFlix-2, le MP4 miaw ou purstream. */
   const stream = useMemo(
-    () => (miawActive ? mf3Stream : server === "metalflix2" ? mf2Stream : source),
-    [server, miawActive, mf2Stream, mf3Stream, source],
+    () =>
+      mf4Active
+        ? mf4Stream
+        : miawActive
+          ? mf3Stream
+          : server === "metalflix2"
+            ? mf2Stream
+            : source,
+    [server, mf4Active, mf4Stream, miawActive, mf2Stream, mf3Stream, source],
   );
   const [sourceFail, setSourceFail] = useState(false);
   // True when the failure is not an outage: the source holds no file (yet).
@@ -480,7 +509,7 @@ export default function PlayerModal({
   }, [server, subject.id, mf2Force]);
 
   /**
-   * Miaw (MetalFlix - 3, et MetalFlix-2 sur une série) : un échec de lecture ne
+   * Miaw (MetalFlix - 3) et purstream (MetalFlix - 4) : un échec de lecture ne
    * laisse pas la page muette. Message, puis bascule sur le serveur suivant,
    * une seule fois par épisode et par serveur.
    */
@@ -630,7 +659,9 @@ export default function PlayerModal({
           ? // La vidéo compte comme lancée seulement quand elle a des métadonnées :
             // sinon l'historique enregistre un film avant même le premier octet.
             Boolean(mf3Stream) && play.duration > 0
-          : status === "ready";
+          : server === "metalflix4"
+            ? Boolean(mf4Stream) && play.duration > 0
+            : status === "ready";
 
   
   useEffect(() => {
@@ -749,7 +780,7 @@ export default function PlayerModal({
    * reel; the Worker asks with Moviez's headers and adds open CORS.
    */
   const castUrl = stream
-    ? miawActive
+    ? mf4Active || miawActive
       ? stream.hls
       : PLAYER_PROXY
         ? `${PLAYER_PROXY}/hls?u=${encodeURIComponent(stream.hls)}`
@@ -797,7 +828,7 @@ export default function PlayerModal({
       dead = true;
       // MetalFlix-3 : un MP4 mort ne se répare pas en redemandant la route ;
       // message et bascule, comme MetalFlix-2.
-      if (miawActive) {
+      if (miawActive || mf4Active) {
         failMiaw(serverRef.current, "flux indisponible");
         return;
       }
@@ -1464,8 +1495,8 @@ export default function PlayerModal({
   const audio = audioMap.get(subject.type === "series" ? `${season}:${episode}` : "0:0") ?? null;
   const langLabel = (value: string): string => {
     const base = LANG_LABEL[value] ?? value.toUpperCase();
-    // Le jeton miaw est toujours VF : l'audio détecté par Moviez ne le décrit pas.
-    if (miawActive || !audio || isAnime) return base;
+    // miaw et purstream sont toujours VF : l'audio détecté par Moviez ne les décrit pas.
+    if (miawActive || mf4Active || !audio || isAnime) return base;
     const french = audio.includes("fr");
     const others = audio.filter((code) => code !== "fr");
     if ((value === "vf" || value === "multi") && !french) {
@@ -1475,8 +1506,8 @@ export default function PlayerModal({
     return base;
   };
   const languageOptions = (() => {
-    // miaw ne publie qu'une version (VF) : pas de sélecteur qui mente.
-    if (miawActive) return [];
+    // miaw et purstream ne publient qu'une version (VF) : pas de sélecteur qui mente.
+    if (miawActive || mf4Active) return [];
     const seen = new Set<string>();
     const ordered = [lang, ...languages.filter((value) => value !== lang)];
     const options = ordered
@@ -1485,11 +1516,11 @@ export default function PlayerModal({
     return options.sort((a, b) => languages.indexOf(a.value as MoviezLang) - languages.indexOf(b.value as MoviezLang));
   })();
 
-  // miaw est toujours en VF ; le sélecteur de langue est masqué. Le contrôle
-  // Moviez peut annoncer une autre version : on la remet à VF à chaque fois.
+  // miaw et purstream sont toujours en VF ; le sélecteur de langue est masqué.
+  // Le contrôle Moviez peut annoncer une autre version : on la remet à VF.
   useEffect(() => {
-    if (miawActive && lang !== "vf") setLang("vf");
-  }, [miawActive, lang]);
+    if ((miawActive || mf4Active) && lang !== "vf") setLang("vf");
+  }, [miawActive, mf4Active, lang]);
 
   const seasonCount = isSama ? asSeasons.length || 1 : live.seasons ?? subject.seasons ?? 1;
   const seasons = Math.max(1, Math.min(seasonCount || 1, 60));
@@ -1815,6 +1846,7 @@ export default function PlayerModal({
     (status === "ready" && reachable !== false && isSama) ||
     Boolean(vfSrc) ||
     Boolean(mf3Stream) ||
+    Boolean(mf4Stream) ||
     (server === "metalflix2" && mf2.state === "ready" && Boolean(mf2.result) && !stream);
 
   const qualityLabel = level >= 0 && levels[level] ? `${levels[level]}p` : height ? `${height}p` : "Auto";
@@ -2089,14 +2121,18 @@ export default function PlayerModal({
     onServers({
       servers: list.map((provider) => {
         const disabled = !usable.has(provider.id());
-        const filmOnly = provider.id() === "metalflix2" && subject.type === "series";
+        const filmOnly =
+          (provider.id() === "metalflix2" || provider.id() === "metalflix4") &&
+          subject.type === "series";
         const tag = filmOnly
           ? "Film uniquement"
           : disabled
             ? "Films uniquement"
             : provider.id() === "moviez"
               ? subject.type === "series" ? "Séries & films" : "VF / VOSTFR"
-              : subject.type === "series" ? "Séries & films" : "Films";
+              : provider.id() === "metalflix4"
+                ? "MP4"
+                : subject.type === "series" ? "Séries & films" : "Films";
         return {
           id: provider.id(),
           label: provider.label(),

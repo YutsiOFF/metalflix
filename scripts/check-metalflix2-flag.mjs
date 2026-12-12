@@ -46,17 +46,18 @@ const check = (ok, message) => {
 
 const on = await registry();
 check(
-  JSON.stringify(labels(on)) === JSON.stringify(["MetalFlix", "MetalFlix-2", "MetalFlix - 3"]),
+  JSON.stringify(labels(on)) === JSON.stringify(["MetalFlix", "MetalFlix-2", "MetalFlix - 3", "MetalFlix - 4"]),
   `flags absents → ${JSON.stringify(labels(on))}`,
 );
 
 const offMf2 = await registry({ VITE_METALFLIX2: "0" });
 check(
-  JSON.stringify(labels(offMf2)) === JSON.stringify(["MetalFlix", "MetalFlix - 3"]),
+  JSON.stringify(labels(offMf2)) === JSON.stringify(["MetalFlix", "MetalFlix - 3", "MetalFlix - 4"]),
   `VITE_METALFLIX2=0 → ${JSON.stringify(labels(offMf2))}`,
 );
 
 check(offMf2.METALFLIX2_ENABLED === false && on.METALFLIX2_ENABLED === true, "l'état du flag MetalFlix-2 est exposé");
+check(on.METALFLIX4_ENABLED === true, "MetalFlix - 4 est actif par défaut");
 check(
   offMf2.nextServer("metalflix2", film) === "moviez",
   `serveur désactivé : bascule en dernier recours → ${offMf2.nextServer("metalflix2", film)}`,
@@ -70,12 +71,12 @@ check(
   `premier serveur → le suivant (${on.nextServer("moviez", film)})`,
 );
 check(
-  on.SERVERS.map((provider) => provider.label()).join("|") === "MetalFlix|MetalFlix-2|MetalFlix - 3",
+  on.SERVERS.map((provider) => provider.label()).join("|") === "MetalFlix|MetalFlix-2|MetalFlix - 3|MetalFlix - 4",
   `ordre conservé → ${on.SERVERS.map((provider) => provider.label()).join(" > ")}`,
 );
 
-// Une série n'a pas de serveur 2 : Zagziv ne publie que des films. Elle
-// disparaît aussi de MetalFlix - 3 quand le relais manque.
+// Une série n'a ni serveur 2 ni serveur 4 : Zagziv et purstream ne publient
+// que des films. Elle disparaît aussi de MetalFlix - 3 quand le relais manque.
 check(
   JSON.stringify(labelsFor(on, series)) === JSON.stringify(["MetalFlix", "MetalFlix - 3"]),
   `séries → ${JSON.stringify(labelsFor(on, series))}`,

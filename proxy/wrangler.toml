@@ -3,3 +3,10 @@ main = "worker.js"
 compatibility_date = "2026-01-01"
 
 # No bindings, no storage, no paid plan: the Worker only relays requests.
+
+# purstream change de domaine : suivre https://purstream.wiki/ et mettre à jour
+# ces deux valeurs, puis redéployer. Le CDN réel vient de la réponse de l'API ;
+# PURSTREAM_CDN_HOST est le nœud par défaut et le secours.
+[vars]
+PURSTREAM_API_HOST = "https://api.purstream.eat"
+PURSTREAM_CDN_HOST = "https://pro1.goliath.website"

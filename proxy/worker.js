@@ -10,6 +10,7 @@
  */
 
 import { clearMetalflix3Cache, resolveMetalflix3 } from "../src/resolvers/metalflix3.ts";
+import { clearMetalflix4Cache, resolveMetalflix4 } from "../src/resolvers/metalflix4.ts";
 
 const ORIGIN = "https://api.moviez.ac";
 const AD_HOST =
@@ -365,6 +366,117 @@ async function metalflix3Media(url, request) {
     if (value) headers[name] = value;
   }
 
+  return new Response(upstream.body, { status: upstream.status, headers });
+}
+
+/** Paramètres communs à la route 302 et au relais de lecture de MetalFlix - 4. */
+function metalflix4Input(url) {
+  const params = url.searchParams;
+  const year = Number.parseInt(params.get("year") || "", 10);
+  return {
+    slug: params.get("slug") || "",
+    title: params.get("title") || "",
+    originalTitle: params.get("originalTitle") || "",
+    year: Number.isFinite(year) ? year : null,
+    type: params.get("type") === "series" ? "series" : "movie",
+  };
+}
+
+function metalflix4Config(env) {
+  return {
+    apiHost: env?.PURSTREAM_API_HOST,
+    cdnHost: env?.PURSTREAM_CDN_HOST,
+  };
+}
+
+/**
+ * MetalFlix - 4 : flux MP4 de purstream.eat.
+ *
+ * La route 302 rend l'URL signée à un client d'API. La page, elle, passe par
+ * `/media` : le CDN refuse le référent de GitHub Pages et une 302 seule serait
+ * bloquée. L'échec est un 502 `{ error, stage }`, jamais une page blanche.
+ */
+async function metalflix4(url, env) {
+  const result = await resolveMetalflix4(metalflix4Input(url), metalflix4Config(env));
+  if (!result.ok) {
+    return json({ error: result.detail || "Flux indisponible", stage: result.stage }, 502, {
+      "cache-control": "no-store",
+    });
+  }
+  return new Response(null, {
+    status: 302,
+    headers: {
+      location: result.url,
+      "cache-control": "no-store",
+      "access-control-allow-origin": "*",
+    },
+  });
+}
+
+/**
+ * MetalFlix - 4, lecture dans la page.
+ *
+ * Le CDN ne répond qu'au référent de purstream. L'URL signée rendue par le
+ * résolveur se lit sans référent ; si elle n'est pas encore signée, le relais
+ * remet celui de purstream. Le corps est transmis en flux, `Range` compris.
+ */
+async function metalflix4Media(url, request, env) {
+  const input = metalflix4Input(url);
+  const config = metalflix4Config(env);
+  let result = await resolveMetalflix4(input, config);
+  const fail = () =>
+    json({ error: result.detail || "Flux indisponible", stage: result.stage }, 502, {
+      "cache-control": "no-store",
+    });
+  if (!result.ok) return fail();
+
+  const pull = (target) => {
+    const headers = {
+      "user-agent":
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36",
+      ...(request.headers.get("range") ? { range: request.headers.get("range") } : {}),
+    };
+    // L'URL signée (`?ff=`) refuse le référent du site ; l'URL nue l'exige.
+    if (!result.url.includes("?ff=")) headers.referer = "https://purstream.eat/";
+    return fetch(target, { redirect: "follow", headers });
+  };
+
+  let upstream;
+  try {
+    upstream = await pull(result.url);
+  } catch {
+    return fail();
+  }
+
+  // Une signature morte se répare par une seule nouvelle résolution.
+  if ([401, 403, 404, 410].includes(upstream.status)) {
+    await upstream.body?.cancel();
+    clearMetalflix4Cache();
+    result = await resolveMetalflix4(input, config);
+    if (!result.ok) return fail();
+    try {
+      upstream = await pull(result.url);
+    } catch {
+      return fail();
+    }
+  }
+
+  const type = upstream.headers.get("content-type") || "";
+  if ((upstream.status !== 200 && upstream.status !== 206) || /text\/html/i.test(type)) {
+    await upstream.body?.cancel();
+    return fail();
+  }
+
+  const headers = {
+    "content-type": /video\/mp4/i.test(type) ? type : "video/mp4",
+    "cache-control": "no-store",
+    "accept-ranges": upstream.headers.get("accept-ranges") || "bytes",
+    "access-control-allow-origin": "*",
+  };
+  for (const name of ["content-length", "content-range", "etag", "last-modified"]) {
+    const value = upstream.headers.get(name);
+    if (value) headers[name] = value;
+  }
   return new Response(upstream.body, { status: upstream.status, headers });
 }
 
@@ -812,7 +924,7 @@ async function asMedia(url, request) {
 }
 
 export default {
-  async fetch(request) {
+  async fetch(request, env) {
     const url = new URL(request.url);
     const path = url.pathname;
 
@@ -834,6 +946,8 @@ if (path.startsWith("/p/")) return playerPage(url);
     if (path === "/as/hls") return asMedia(url, request);
     if (path === "/api/stream/metalflix3/media") return metalflix3Media(url, request);
     if (path === "/api/stream/metalflix3") return metalflix3(url);
+    if (path === "/api/stream/metalflix4/media") return metalflix4Media(url, request, env);
+    if (path === "/api/stream/metalflix4") return metalflix4(url, env);
     // Alias au nom de la source : MetalFlix-2 passe aussi par miaw sur une série.
     if (path === "/api/stream/miaw/media") return metalflix3Media(url, request);
     if (path === "/api/stream/miaw") return metalflix3(url);

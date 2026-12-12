@@ -8,7 +8,7 @@
 import { health, resolveFilm, type PlaybackFilm, type ProviderHealth, type Resolution } from "./metalflix2";
 import { PLAYER_PROXY } from "./moviez";
 
-export type ServerId = "moviez" | "vfstream" | "metalflix2" | "metalflix3";
+export type ServerId = "moviez" | "vfstream" | "metalflix2" | "metalflix3" | "metalflix4";
 
 export interface ServerFilm extends PlaybackFilm {
   type: "movie" | "series";
@@ -39,6 +39,12 @@ export const METALFLIX2_ENABLED = (ENV.VITE_METALFLIX2 ?? "1") !== "0";
  * Sans relais, la route n'existe pas : le serveur disparaît aussi.
  */
 export const METALFLIX3_ENABLED = (ENV.VITE_METALFLIX3 ?? "1") !== "0" && Boolean(PLAYER_PROXY);
+
+/**
+ * Feature flag de MetalFlix - 4 : `VITE_METALFLIX4=0` le retire du sélecteur.
+ * Sans relais, la route n'existe pas : le serveur disparaît aussi.
+ */
+export const METALFLIX4_ENABLED = (ENV.VITE_METALFLIX4 ?? "1") !== "0" && Boolean(PLAYER_PROXY);
 
 const moviezProvider: PlaybackProvider = {
   id: () => "moviez",
@@ -71,8 +77,25 @@ const metalflix3Provider: PlaybackProvider = {
   supports: (film) => !film.anime,
 };
 
-/** Ordre du sélecteur : MetalFlix, MetalFlix-2, puis MetalFlix-3. */
-export const SERVERS: PlaybackProvider[] = [moviezProvider, metalflix2Provider, metalflix3Provider];
+/**
+ * MetalFlix - 4 — MP4 progressif de purstream.eat. La résolution est faite
+ * dans le Worker (`/api/stream/metalflix4`) : la page ne connaît que la route.
+ * Purstream ne publie que des films en MP4 ; les séries restent sur le 3.
+ */
+const metalflix4Provider: PlaybackProvider = {
+  id: () => "metalflix4",
+  label: () => "MetalFlix - 4",
+  enabled: () => METALFLIX4_ENABLED,
+  supports: (film) => !film.anime && film.type === "movie",
+};
+
+/** Ordre du sélecteur : MetalFlix, MetalFlix-2, MetalFlix - 3, MetalFlix - 4. */
+export const SERVERS: PlaybackProvider[] = [
+  moviezProvider,
+  metalflix2Provider,
+  metalflix3Provider,
+  metalflix4Provider,
+];
 
 export function providerOf(id: ServerId): PlaybackProvider {
   return SERVERS.find((provider) => provider.id() === id) ?? moviezProvider;
