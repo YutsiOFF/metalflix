@@ -447,20 +447,38 @@ function asPlayerPage({ title, stream, referer, error }) {
     ? `<p class="err">${error || "Source indisponible."}</p>`
     : stream.kind === "hls"
       ? `<video id="v" controls playsinline></video>
+<button id="play" type="button">▶ Lire</button>
 <script src="https://cdn.jsdelivr.net/npm/hls.js@1.5.17/dist/hls.min.js"></script>
-<script>(function(){var v=document.getElementById("v"),u=${JSON.stringify(src)};
-if(v.canPlayType("application/vnd.apple.mpegurl")){v.src=u;v.play().catch(function(){});return;}
+<script>(function(){var v=document.getElementById("v"),b=document.getElementById("play"),u=${JSON.stringify(src)};
+// Lecture refusée (cadre sans geste) : on tente en muet, sinon on offre le bouton.
+function start(){var p=v.play();if(p&&p.catch)p.catch(function(){v.muted=true;var q=v.play();
+if(q&&q.catch)q.catch(function(){b.hidden=false;});b.textContent="🔊 Activer le son";b.hidden=false;});}
+v.addEventListener("playing",function(){if(!v.muted)b.hidden=true;});
+b.onclick=function(){b.hidden=true;v.muted=false;v.play().catch(function(){});};
+if(v.canPlayType("application/vnd.apple.mpegurl")){v.src=u;start();return;}
 if(window.Hls){var h=new window.Hls();h.loadSource(u);h.attachMedia(v);
-h.on(window.Hls.Events.MANIFEST_PARSED,function(){v.play().catch(function(){});});
+h.on(window.Hls.Events.MANIFEST_PARSED,start);
 h.on(window.Hls.Events.ERROR,function(e,d){if(d.fatal){document.getElementById("note").textContent="Flux interrompu ("+d.details+").";}});}
 else{document.getElementById("note").textContent="Ce navigateur ne lit pas le HLS.";}})();</script>`
-      : `<video id="v" controls playsinline autoplay src="${src}"></video>`;
+      : `<video id="v" controls playsinline autoplay src="${src}"></video>\n<button id="play" type="button">▶ Lire</button>
+<script>(function(){var v=document.getElementById("v"),b=document.getElementById("play");
+v.addEventListener("playing",function(){b.hidden=true;});
+b.onclick=function(){b.hidden=true;v.muted=false;v.play().catch(function(){});};
+var p=v.play();if(p&&p.catch)p.catch(function(){v.muted=true;var q=v.play();
+if(q&&q.catch)q.catch(function(){b.hidden=false;});b.textContent="🔊 Activer le son";b.hidden=false;});
+v.addEventListener("playing",function(){if(!v.muted)b.hidden=true;});
+b.onclick=function(){b.hidden=true;v.muted=false;v.play().catch(function(){});};})();</script>`;
 
   return `<!doctype html><html lang="fr"><head><meta charset="utf-8"/>
 <meta name="viewport" content="width=device-width,initial-scale=1"/>
 <title>${title}</title>
 <style>html,body{margin:0;height:100%;background:#08090b;color:#f3f4f6;font-family:system-ui,sans-serif}
 video{display:block;width:100%;height:100%;background:#000;object-fit:contain}
+body{position:relative}
+#play{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);z-index:2;
+border:0;border-radius:999px;padding:16px 28px;font:600 17px/1 system-ui,sans-serif;
+color:#fff;background:#e50914;cursor:pointer;box-shadow:0 12px 40px rgba(0,0,0,.55)}
+#play:hover{background:#ff1a26}
 .err,.note{display:block;text-align:center;color:#9aa1ad;font-size:14px;line-height:1.6;padding:24px 20px;margin:0}
 .err{padding-top:30vh}</style></head><body>${player}<p class="note" id="note"></p>
 <script>(function(){var n=document.getElementById("note"),v=document.getElementById("v");
@@ -812,50 +830,81 @@ async function fbExtract(pageUrl, html) {
 }
 
 /**
- * Un emplacement Frembed → le fichier à jouer. Le site demande ce fichier au
- * relais puis le lit dans SON lecteur : la page de l'hébergeur, ses publicités
- * et son propre cadre ne quittent jamais le serveur.
+ * Un emplacement Frembed → le fichier à jouer, ou `null`.
+ * Tout se passe ici : la page de l'hébergeur, ses publicités et son cadre ne
+ * quittent jamais le serveur.
  */
-async function frembedStream(url) {
-  const id = (url.searchParams.get("id") || "").trim();
-  const slot = (url.searchParams.get("slot") || "").trim();
-  if (!/^[a-z0-9]{2,20}$/i.test(id) || !/^link[1-7](vostfr|vo)?$/i.test(slot)) {
-    return json({ error: "paramètres invalides" }, 400);
-  }
-
-  const cacheKey = `${id}:${slot}`;
+async function frembedFile(id, slot) {
+  const cacheKey = `file:${id}:${slot}`;
   const hit = fbCache.get(cacheKey);
-  if (hit && Date.now() - hit.at < 5 * 60_000) return json(hit.data);
+  if (hit && Date.now() - hit.at < 5 * 60_000) return hit.data;
 
   const headers = {
     "user-agent": FB_UA,
     referer: `${FB_ORIGIN}/films?id=${id}`,
     accept: "text/html,application/xhtml+xml,*/*",
   };
+  // Un hébergeur qui ne répond pas ne doit pas laisser le lecteur en attente.
+  const res = await fetch(
+    `${FB_ORIGIN}/api/stream?type=movie&tmdb=${id}&server=${encodeURIComponent(slot)}`,
+    { headers, redirect: "follow", signal: AbortSignal.timeout(14000) },
+  );
+  const pageUrl = res.url;
+  const html = await res.text();
+  const extracted = html ? await fbExtract(pageUrl, html) : null;
+  const payload = extracted
+    ? {
+        ...extracted,
+        // Le fichier n'accepte que les requêtes de son propre site.
+        referer: `${new URL(pageUrl).origin}/`,
+        host: new URL(pageUrl).hostname,
+      }
+    : null;
+  fbCache.set(cacheKey, { at: Date.now(), data: payload });
+  return payload;
+}
+
+/** Le fichier, en JSON (vérification et dépannage). */
+async function frembedStream(url) {
+  const id = (url.searchParams.get("id") || "").trim();
+  const slot = (url.searchParams.get("slot") || "").trim();
+  if (!/^[a-z0-9]{2,20}$/i.test(id) || !/^link[1-7](vostfr|vo)?$/i.test(slot)) {
+    return json({ error: "paramètres invalides" }, 400);
+  }
   try {
-    // Un hébergeur qui ne répond pas ne doit pas laisser le lecteur en attente.
-    const res = await fetch(
-      `${FB_ORIGIN}/api/stream?type=movie&tmdb=${id}&server=${encodeURIComponent(slot)}`,
-      { headers, redirect: "follow", signal: AbortSignal.timeout(14000) },
-    );
-    const pageUrl = res.url;
-    const html = await res.text();
-    if (!html) return json({ error: "page vide", host: pageUrl }, 502);
-
-    const file = await fbExtract(pageUrl, html);
-    if (!file) return json({ error: "aucun fichier trouvé", host: pageUrl }, 404);
-
-    const payload = {
-      ...file,
-      // Le fichier n'accepte que les requêtes de son propre site.
-      referer: `${new URL(pageUrl).origin}/`,
-      host: new URL(pageUrl).hostname,
-    };
-    fbCache.set(cacheKey, { at: Date.now(), data: payload });
-    return json(payload);
+    const file = await frembedFile(id, slot);
+    if (!file) return json({ error: "aucun fichier trouvé" }, 404);
+    return json(file);
   } catch (error) {
     // Hébergeur injoignable depuis cette région : le site propose un autre serveur.
-    return json({ error: String(error && error.message ? error.message : error), sources: [] }, 502);
+    return json({ error: String(error && error.message ? error.message : error) }, 502);
+  }
+}
+
+/**
+ * Notre lecteur pour un serveur Frembed : une page servie par ce relais, dans
+ * le cadre du site. Le fichier est extrait ici, le flux relayé ici : la page
+ * fonctionne depuis n'importe quel site, sans extension ni installation.
+ */
+async function frembedPlayer(url) {
+  const id = (url.pathname.split("/")[3] || "").trim();
+  const slot = (url.searchParams.get("s") || "").trim();
+  const page = (file) =>
+    new Response(
+      asPlayerPage({
+        title: "MetalFlix",
+        stream: file ? { url: file.url, kind: file.kind === "hls" ? "hls" : "mp4" } : null,
+        referer: file ? file.referer : "",
+        error: "Cette source ne répond pas. Choisis la source suivante dans le menu Serveur.",
+      }),
+      { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" } },
+    );
+
+  if (!/^[a-z0-9]{2,20}$/i.test(id) || !/^link[1-7](vostfr|vo)?$/i.test(slot)) return page(null);
+  try {
+    return page(await frembedFile(id, slot));
+  } catch {
+    return page(null);
   }
 }
 
@@ -882,6 +931,9 @@ if (path.startsWith("/p/")) return playerPage(url);
     if (path === "/as/hls") return asMedia(url, request);
     if (path === "/api/v2/stream") return stream(request);
     if (path === "/mz") return moviezSource(url);
+    // Le site vérifie que le relais connaît la page lecteur avant de l'afficher.
+    if (path === "/fb/ping") return json({ ok: true, frembed: true });
+    if (path.startsWith("/fb/p/")) return frembedPlayer(url);
     if (path === "/fb/stream") return frembedStream(url);
     if (path.startsWith("/fb/")) return frembedList(url);
     if (path === "/hls") return hls(url, request);

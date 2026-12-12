@@ -40,6 +40,15 @@ echo -- Mise a jour du site github.io (branche gh-pages)...
 call npm run deploy || (echo [ERREUR] Le deploiement a echoue. & pause & exit /b 1)
 
 echo.
+echo -- Mise a jour du relais (Cloudflare Worker)...
+if exist "proxy\worker.js" (
+  pushd proxy
+  call npx wrangler deploy
+  if errorlevel 1 echo [ATTENTION] Le relais n'a pas pu etre mis a jour : lance proxy\deployer.cmd une fois connecte a Cloudflare.
+  popd
+)
+
+echo.
 echo === Termine ! Le site sera a jour dans 1 a 2 minutes : ===
 echo     https://yutsioff.github.io/metalflix/
 echo     (fais Ctrl+F5 pour vider le cache si tu vois encore l'ancien style)

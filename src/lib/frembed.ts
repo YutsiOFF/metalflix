@@ -34,18 +34,14 @@ export interface FrembedSource {
   domain: string;
   lang: FrembedLang;
   quality: string;
-  /** Identifiant TMDB du titre et emplacement Frembed, pour demander le flux. */
+  /** Identifiant TMDB du titre et emplacement Frembed. */
   id: string;
   slot: string;
-  /** Adresse du lecteur Frembed : repli si le relais ne trouve pas de fichier. */
+  /**
+   * Notre page lecteur, servie par le relais : le fichier y est extrait et
+   * relayé, donc elle se lit depuis n'importe quel site, sans rien installer.
+   */
   frame: string;
-}
-
-/** Le fichier trouvé par le relais : lu dans notre lecteur, jamais ailleurs. */
-export interface FrembedStream {
-  url: string;
-  referer: string;
-  kind: "hls" | "mp4";
 }
 
 interface WireSource {
@@ -123,17 +119,24 @@ function numberSources(list: WireSource[]): FrembedSource[] {
       quality: source.quality,
       id: source.id,
       slot: source.slot,
-      frame: source.frame,
+      frame: `${PLAYER_PROXY}/fb/p/${encodeURIComponent(source.id)}?s=${encodeURIComponent(source.slot)}`,
     }));
 }
 
+/** Le fichier trouvé par le relais : il se lit dans notre lecteur. */
+export interface FrembedStream {
+  url: string;
+  referer: string;
+  kind: "hls" | "mp4";
+}
+
 /**
- * Le fichier d'un serveur, résolu par le relais : il extrait l'adresse de la
- * page de l'hébergeur, puis notre lecteur la joue. Rien ne quitte notre cadre.
+ * Demande au relais le fichier d'un serveur. Le relais extrait l'adresse de la
+ * page de l'hébergeur ; ensuite c'est notre `<video>` qui joue, comme pour les
+ * autres serveurs.
  */
 export async function resolveStream(source: FrembedSource): Promise<FrembedStream> {
   const query = new URLSearchParams({ id: source.id, slot: source.slot });
-  // Le relais abandonne au bout de 14 s : on ne laisse pas l'attente s'allonger.
   const response = await fetch(`${PLAYER_PROXY}/fb/stream?${query}`, {
     headers: { accept: "application/json" },
     cache: "no-store",
@@ -150,6 +153,19 @@ export async function resolveStream(source: FrembedSource): Promise<FrembedStrea
     referer: payload.referer || "",
     kind: payload.kind === "hls" ? "hls" : "mp4",
   };
+}
+
+/** Le relais en ligne connaît-il déjà notre page lecteur ? */
+export async function relayReady(): Promise<boolean> {
+  try {
+    const response = await fetch(`${PLAYER_PROXY}/fb/ping`, {
+      cache: "no-store",
+      signal: AbortSignal.timeout(8000),
+    });
+    return response.ok;
+  } catch {
+    return false;
+  }
 }
 
 /** Liste des serveurs du titre (MetalFlix-3 … MetalFlix-12), vide si aucun. */

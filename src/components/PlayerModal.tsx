@@ -24,7 +24,13 @@ import {
   type MoviezLang,
   type MoviezStream,
 } from "../lib/moviez";
-import { fetchSources as fetchFrembedSources, resolveStream as resolveFrembedStream, sourceTooltip, type FrembedSource } from "../lib/frembed";
+import {
+  fetchSources as fetchFrembedSources,
+  relayReady,
+  resolveStream as resolveFrembedStream,
+  sourceTooltip,
+  type FrembedSource,
+} from "../lib/frembed";
 import {
   castReady,
   castStream,
@@ -204,11 +210,14 @@ export default function PlayerModal({
   const [fbPick, setFbPick] = useState(0);
   /** Titre de la liste affichée : une liste appartient toujours à un seul titre. */
   const fbFilm = useRef<number | null>(null);
-  /** Le fichier de la source Frembed choisie : il se lit dans NOTRE lecteur. */
+  /** Relais en ligne : sans notre page lecteur, le cadre resterait vide. */
+  const [fbRelay, setFbRelay] = useState<"idle" | "ok" | "down">("idle");
+  /** Le fichier de la source Frembed : il se lit dans NOTRE lecteur. */
   const [fbStream, setFbStream] = useState<{ state: "idle" | "loading" | "ready" | "failed"; stream: MoviezStream | null }>({
     state: "idle",
     stream: null,
   });
+
 
   /**
    * Ce que le `<video>` joue. MetalFlix-2 publie une playlist HLS : quand
@@ -240,9 +249,21 @@ export default function PlayerModal({
     return fbList[fbPick]?.frame ?? "";
   }, [server, fbList, fbPick]);
 
+  useEffect(() => {
+    if (server !== "frembed") return;
+    let alive = true;
+    setFbRelay("idle");
+    void relayReady().then((ok) => {
+      if (alive) setFbRelay(ok ? "ok" : "down");
+    });
+    return () => {
+      alive = false;
+    };
+  }, [server]);
+
   /**
-   * Frembed : le relais extrait le fichier de la page de l'hébergeur, et c'est
-   * ce fichier que notre lecteur joue. La page d'origine n'est qu'un secours.
+   * Frembed : le relais extrait le fichier de la page de l'hébergeur, puis notre
+   * lecteur le joue — même surface, mêmes contrôles que MetalFlix.
    */
   useEffect(() => {
     if (server !== "frembed") return;
@@ -272,8 +293,6 @@ export default function PlayerModal({
     [server, mf2Stream, source, fbStream.stream],
   );
   const [sourceFail, setSourceFail] = useState(false);
-  /** Frembed : sans fichier jouable, la page de l'hébergeur reprend la main. */
-  const fbFallback = Boolean(fbFrame) && (fbStream.state === "failed" || sourceFail);
   // True when the failure is not an outage: the source holds no file (yet).
   const [noStream, setNoStream] = useState(false);
   // Safari on iOS refuses a sounding autoplay without a gesture: the viewer
@@ -596,7 +615,7 @@ export default function PlayerModal({
       : server === "metalflix2"
         ? mf2.state === "ready"
         : server === "frembed"
-          ? Boolean(fbStream.stream)
+          ? Boolean(fbStream.stream) || fbFrame
           : status === "ready";
 
   
@@ -1768,7 +1787,7 @@ export default function PlayerModal({
   const frameMode =
     (status === "ready" && reachable !== false && isSama) ||
     Boolean(vfSrc) ||
-    fbFallback ||
+    (Boolean(fbFrame) && fbRelay !== "down" && fbStream.state === "failed") ||
     (server === "metalflix2" && mf2.state === "ready" && Boolean(mf2.result) && !stream);
 
   const qualityLabel = level >= 0 && levels[level] ? `${levels[level]}p` : height ? `${height}p` : "Auto";
@@ -2147,7 +2166,7 @@ export default function PlayerModal({
           />
         ) : null}
 
-        {server === "frembed" && fbFallback ? (
+        {server === "frembed" && fbFrame && fbRelay !== "down" && fbStream.state === "failed" ? (
           <iframe
             key={fbFrame}
             ref={frameRef}
@@ -2197,9 +2216,7 @@ export default function PlayerModal({
                 <div className="mfp-state-actions">
                   {pill(
                     "Source suivante",
-                    () => {
-                      setFbPick((value) => Math.min(value + 1, Math.max(0, fbList.length - 1)));
-                    },
+                    () => setFbPick((value) => Math.min(value + 1, Math.max(0, fbList.length - 1))),
                     true,
                   )}
                   {pill("Revenir à MetalFlix", () => setServer("moviez"))}
@@ -2207,7 +2224,22 @@ export default function PlayerModal({
               </>,
             )
           : null}
-        {status === "loading"
+        {server === "frembed" && fbRelay === "down" && fbStream.state === "failed"
+          ? stateBox(
+              <>
+                <h3>Le relais n&apos;est pas à jour</h3>
+                <p>
+                  La page lecteur n&apos;existe pas encore en ligne. Lance <strong>proxy\deployer.cmd</strong>, puis
+                  rouvre la lecture.
+                </p>
+                <div className="mfp-state-actions">
+                  {pill("Réessayer", () => setFbRelay("idle"), true)}
+                  {pill("Revenir à MetalFlix", () => setServer("moviez"))}
+                </div>
+              </>,
+            )
+          : null}
+        {status === "loading" && !frameMode
           ? stateBox(
               <>
                 <div className="mfp-spin" aria-hidden="true" />
