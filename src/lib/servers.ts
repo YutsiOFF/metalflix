@@ -51,9 +51,13 @@ const metalflix2Provider: PlaybackProvider = {
   id: () => "metalflix2",
   label: () => "MetalFlix-2",
   enabled: () => METALFLIX2_ENABLED,
-  // Les séries ne sont pas dans la base Zagziv, et `support` dépend de l'index :
-  // la page film interroge `loadSupports` avant d'afficher l'option.
-  supports: (film) => film.type === "movie" && !film.anime,
+  // Zagziv ne publie que des films. Sur une série, MetalFlix-2 passe par la
+  // même source MP4 que MetalFlix - 3 (miaw), la seule qui ait des séries :
+  // le bouton reste donc utile sur une fiche série. Pour un film, `supports`
+  // dépend de l'index : la page film interroge `loadSupports` avant de
+  // l'afficher.
+  // Une série passe par le relais miaw : sans relais, elle n'a pas de source.
+  supports: (film) => !film.anime && (film.type === "movie" || Boolean(PLAYER_PROXY)),
   resolve: resolveFilm,
   health,
 };
@@ -66,7 +70,7 @@ const metalflix3Provider: PlaybackProvider = {
   id: () => "metalflix3",
   label: () => "MetalFlix - 3",
   enabled: () => METALFLIX3_ENABLED,
-  supports: (film) => film.type === "movie" && !film.anime,
+  supports: (film) => !film.anime,
 };
 
 /** Ordre du sélecteur : MetalFlix, MetalFlix-2, puis MetalFlix-3. */

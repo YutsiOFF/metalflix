@@ -221,8 +221,10 @@ export default function PlayerModal({
   });
   /** Le film est-il seulement dans la base Zagziv ? (index monté à la demande) */
   const [mf2Support, setMf2Support] = useState(false);
-  /** Une seule bascule automatique par film pour MetalFlix-3. */
+  /** Une seule bascule automatique par film ou épisode pour miaw. */
   const mf3Fallback = useRef("");
+  /** Le serveur précédent était déjà la source miaw : 2 ↔ 3 ne recharge pas. */
+  const miawServerRef = useRef(false);
   /** Relance explicite : re-résout en ignorant le cache. */
   const [mf2Force, setMf2Force] = useState(0);
   /** Une seule bascule automatique par film, pour ne jamais boucler. */
@@ -243,7 +245,9 @@ export default function PlayerModal({
    * le film tourne dans notre lecteur, pas dans un cadre étranger.
    */
   const mf2Stream = useMemo<MoviezStream | null>(() => {
-    const result = server === "metalflix2" && !mf2Fail ? mf2.result : null;
+    // Zagziv ne publie pas de séries : sur une série, MetalFlix-2 passe par le
+    // MP4 miaw ci-dessous, comme MetalFlix - 3.
+    const result = server === "metalflix2" && subject.type === "movie" && !mf2Fail ? mf2.result : null;
     if (!result?.stream_url) return null;
     const direct = result.stream_url;
     const hls =
@@ -257,27 +261,34 @@ export default function PlayerModal({
   }, [server, mf2, mf2Fail]);
 
   /**
-   * MetalFlix-3 : le Worker résout miaw et relaie le MP4. Le navigateur ne peut
-   * pas suivre la 302 seule : le CDN du pool refuse le référent du site.
+   * MetalFlix - 3, et MetalFlix-2 sur une série : miaw est la seule source qui
+   * publie des séries. Le Worker résout et relaie le MP4 ; le navigateur ne peut
+   * pas suivre la 302 seule (le CDN du pool refuse le référent du site).
    */
+  const miawActive = server === "metalflix3" || (server === "metalflix2" && subject.type === "series");
   const mf3Stream = useMemo<MoviezStream | null>(() => {
-    if (server !== "metalflix3" || !PLAYER_PROXY) return null;
+    if (!miawActive || !PLAYER_PROXY) return null;
     const params = new URLSearchParams({
       title: subject.title,
       year: subject.year ? String(subject.year) : "",
       tmdbId: String(subject.id),
+      type: subject.type,
     });
+    if (subject.type === "series") {
+      params.set("season", String(season));
+      params.set("episode", String(episode));
+    }
     return {
       hls: `${PLAYER_PROXY}/api/stream/metalflix3/media?${params.toString()}`,
       duration: null,
       kind: "file",
     };
-  }, [server, subject.id, subject.title, subject.year]);
+  }, [miawActive, subject.id, subject.title, subject.year, subject.type, season, episode]);
 
-  /** Le flux actif : Moviez, la playlist MetalFlix-2, ou le MP4 MetalFlix-3. */
+  /** Le flux actif : Moviez, la playlist MetalFlix-2, ou le MP4 miaw. */
   const stream = useMemo(
-    () => (server === "metalflix2" ? mf2Stream : server === "metalflix3" ? mf3Stream : source),
-    [server, mf2Stream, mf3Stream, source],
+    () => (miawActive ? mf3Stream : server === "metalflix2" ? mf2Stream : source),
+    [server, miawActive, mf2Stream, mf3Stream, source],
   );
   const [sourceFail, setSourceFail] = useState(false);
   // True when the failure is not an outage: the source holds no file (yet).
@@ -395,8 +406,13 @@ export default function PlayerModal({
   // des titres est monté ici, une fois, sans peser sur l'accueil.
   useEffect(() => {
     setNotice("");
-    if (subject.type !== "movie" || isSama) {
+    if (isSama || isAnime) {
       setMf2Support(false);
+      return;
+    }
+    // Une série n'a pas besoin de l'index Zagziv : MetalFlix-2 la lit par miaw.
+    if (subject.type === "series") {
+      setMf2Support(true);
       return;
     }
     let alive = true;
@@ -410,7 +426,7 @@ export default function PlayerModal({
     return () => {
       alive = false;
     };
-  }, [subject.id, subject.type, isSama]);
+  }, [subject.id, subject.type, isSama, isAnime]);
 
   /**
    * Le serveur retenu est noté par titre : rouvrir un film (ou le reprendre
@@ -427,7 +443,8 @@ export default function PlayerModal({
    * page muette : on bascule automatiquement sur le serveur suivant.
    */
   useEffect(() => {
-    if (server !== "metalflix2") return;
+    // Les séries de MetalFlix-2 passent par le MP4 miaw, pas par Zagziv.
+    if (server !== "metalflix2" || subject.type !== "movie") return;
     let alive = true;
     const film = { id: subject.id, title: subject.title, year: subject.year, poster: subject.poster };
     setMf2({ state: "loading", result: null });
@@ -463,15 +480,16 @@ export default function PlayerModal({
   }, [server, subject.id, mf2Force]);
 
   /**
-   * MetalFlix-3 : un échec de lecture ne laisse pas la page muette. Même
-   * comportement que MetalFlix-2 : message, puis bascule sur le serveur suivant,
-   * une seule fois par film.
+   * Miaw (MetalFlix - 3, et MetalFlix-2 sur une série) : un échec de lecture ne
+   * laisse pas la page muette. Message, puis bascule sur le serveur suivant,
+   * une seule fois par épisode et par serveur.
    */
-  const failMetalflix3 = (detail: string) => {
-    const key = `${subject.id}`;
+  const failMiaw = (from: ServerId, detail: string) => {
+    const key = `${from}:${subject.id}:${season}:${episode}`;
     if (mf3Fallback.current === key) return;
     mf3Fallback.current = key;
-    const next = nextServer("metalflix3", {
+    // 2 et 3 partagent la source miaw : inutile de rejouer le même fichier.
+    const next = from === "metalflix2" && subject.type === "series" ? "moviez" : nextServer(from, {
       id: subject.id,
       type: subject.type,
       title: subject.title,
@@ -479,26 +497,31 @@ export default function PlayerModal({
       poster: subject.poster,
       anime: subject.anime,
     });
-    setNotice(`MetalFlix - 3 : ${detail} — bascule sur ${providerOf(next).label()}.`);
+    setNotice(`${providerOf(from).label()} : ${detail} — bascule sur ${providerOf(next).label()}.`);
     setServer(next);
   };
 
-  // Un choix manuel de MetalFlix-3 (autre film, ou retour sur ce serveur) rend
+  // Un choix manuel (autre titre, autre épisode, retour sur ce serveur) rend
   // une nouvelle bascule disponible : sans ça, un deuxième essai échoué
   // resterait bloqué sans message.
   useEffect(() => {
     mf3Fallback.current = "";
-  }, [subject.id, server]);
+  }, [subject.id, server, season, episode]);
 
   // Changer de serveur coupe la lecture Moviez : le flux ne continue pas à
-  // charger derrière le cadre VFStream.
+  // charger derrière le cadre VFStream. Entre MetalFlix-2 et MetalFlix - 3 sur
+  // une série, la source est la même : on garde l'élément et la position.
   useEffect(() => {
+    const now = subject.type === "series" && (server === "metalflix2" || server === "metalflix3");
+    const was = miawServerRef.current;
+    miawServerRef.current = now;
+    if (now && was) return;
     if (server === "moviez") return;
     videoRef.current?.pause();
     setSource(null);
     setSourceFail(false);
     setNoStream(false);
-  }, [server]);
+  }, [server, subject.type]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -598,8 +621,11 @@ export default function PlayerModal({
   const playing =
     server === "vfstream"
       ? vf.state === "ready"
-      : server === "metalflix2"
-        ? mf2.state === "ready"
+      :       server === "metalflix2"
+        ? miawActive
+          ? // Même règle que MetalFlix - 3 : les métadonnées d'abord.
+            Boolean(mf3Stream) && play.duration > 0
+          : mf2.state === "ready"
         : server === "metalflix3"
           ? // La vidéo compte comme lancée seulement quand elle a des métadonnées :
             // sinon l'historique enregistre un film avant même le premier octet.
@@ -698,7 +724,7 @@ export default function PlayerModal({
       video.removeEventListener("loadedmetadata", read);
       video.removeEventListener("resize", read);
     };
-  }, [stream]);
+  }, [stream, stage]);
 
   const [, setQualityOpen] = useState(false);
   const pickLevel = (index: number) => {
@@ -723,7 +749,7 @@ export default function PlayerModal({
    * reel; the Worker asks with Moviez's headers and adds open CORS.
    */
   const castUrl = stream
-    ? server === "metalflix3"
+    ? miawActive
       ? stream.hls
       : PLAYER_PROXY
         ? `${PLAYER_PROXY}/hls?u=${encodeURIComponent(stream.hls)}`
@@ -755,7 +781,7 @@ export default function PlayerModal({
     };
     video.addEventListener("webkitcurrentplaybacktargetiswirelesschanged", onTarget);
     return () => video.removeEventListener("webkitcurrentplaybacktargetiswirelesschanged", onTarget);
-  }, [castUrl]);
+  }, [castUrl, stage]);
 
   /** Safari plays HLS itself; every other browser gets hls.js feeding the same
    *  video element, so the player and its controls are ours on every platform. */
@@ -771,8 +797,8 @@ export default function PlayerModal({
       dead = true;
       // MetalFlix-3 : un MP4 mort ne se répare pas en redemandant la route ;
       // message et bascule, comme MetalFlix-2.
-      if (serverRef.current === "metalflix3") {
-        failMetalflix3("flux indisponible");
+      if (miawActive) {
+        failMiaw(serverRef.current, "flux indisponible");
         return;
       }
       // MetalFlix-2 : la playlist ne se régénère pas comme celle de Moviez ; si
@@ -886,7 +912,7 @@ export default function PlayerModal({
       alive = false;
       stop();
     };
-  }, [stream]);
+  }, [stream, stage]);
 
   /** Seconde de reprise : la position enregistrée, sinon le ratio. */
   const resumeSeconds = useMemo(() => {
@@ -923,7 +949,7 @@ export default function PlayerModal({
     const events = ["loadedmetadata", "durationchange", "canplay"];
     events.forEach((type) => video.addEventListener(type, seek));
     return () => events.forEach((type) => video.removeEventListener(type, seek));
-  }, [stream, initial?.progress, initial?.seconds]);
+  }, [stream, stage, initial?.progress, initial?.seconds]);
 
   // Back to the same second after a regeneration: the new playlist is a
   // different file pointer, so playback would otherwise restart at 0:00.
@@ -954,7 +980,7 @@ export default function PlayerModal({
       video.removeEventListener("seeked", done);
       window.clearTimeout(guard);
     };
-  }, [stream]);
+  }, [stream, stage]);
 
   // Position now comes from our own video element, which is what fills the
   // "Reprendre votre visionnage" rail.
@@ -997,7 +1023,7 @@ export default function PlayerModal({
     };
     video.addEventListener("timeupdate", onTime);
     return () => video.removeEventListener("timeupdate", onTime);
-  }, [stream, season, episode, initial?.progress, initial?.seconds, resumeSeconds]);
+  }, [stream, stage, season, episode, initial?.progress, initial?.seconds, resumeSeconds]);
 
   // The control bar reads the element, it never owns the truth: play, pause,
   // seeking inside the browser's own menus and AirPlay all show up here.
@@ -1025,7 +1051,7 @@ export default function PlayerModal({
       ["waiting", "seeking"].forEach((type) => video.removeEventListener(type, stall));
       ["playing", "canplay", "seeked"].forEach((type) => video.removeEventListener(type, sync));
     };
-  }, [stream]);
+  }, [stream, stage]);
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -1081,7 +1107,7 @@ export default function PlayerModal({
       video.removeEventListener("webkitbeginfullscreen", enter);
       video.removeEventListener("webkitendfullscreen", leave);
     };
-  }, [stream]);
+  }, [stream, stage]);
 
   // iPhone Safari exposes no element fullscreen at all (`fullscreenEnabled` is
   // false there), yet the <video> can still go fullscreen through WebKit. Keying
@@ -1438,7 +1464,8 @@ export default function PlayerModal({
   const audio = audioMap.get(subject.type === "series" ? `${season}:${episode}` : "0:0") ?? null;
   const langLabel = (value: string): string => {
     const base = LANG_LABEL[value] ?? value.toUpperCase();
-    if (!audio || isAnime) return base;
+    // Le jeton miaw est toujours VF : l'audio détecté par Moviez ne le décrit pas.
+    if (miawActive || !audio || isAnime) return base;
     const french = audio.includes("fr");
     const others = audio.filter((code) => code !== "fr");
     if ((value === "vf" || value === "multi") && !french) {
@@ -1448,6 +1475,8 @@ export default function PlayerModal({
     return base;
   };
   const languageOptions = (() => {
+    // miaw ne publie qu'une version (VF) : pas de sélecteur qui mente.
+    if (miawActive) return [];
     const seen = new Set<string>();
     const ordered = [lang, ...languages.filter((value) => value !== lang)];
     const options = ordered
@@ -1455,6 +1484,12 @@ export default function PlayerModal({
       .filter((option) => (seen.has(option.label) ? false : (seen.add(option.label), true)));
     return options.sort((a, b) => languages.indexOf(a.value as MoviezLang) - languages.indexOf(b.value as MoviezLang));
   })();
+
+  // miaw est toujours en VF ; le sélecteur de langue est masqué. Le contrôle
+  // Moviez peut annoncer une autre version : on la remet à VF à chaque fois.
+  useEffect(() => {
+    if (miawActive && lang !== "vf") setLang("vf");
+  }, [miawActive, lang]);
 
   const seasonCount = isSama ? asSeasons.length || 1 : live.seasons ?? subject.seasons ?? 1;
   const seasons = Math.max(1, Math.min(seasonCount || 1, 60));
@@ -1818,7 +1853,7 @@ export default function PlayerModal({
   useEffect(() => {
     const video = videoRef.current;
     if (video) video.playbackRate = speed;
-  }, [speed, stream, play.duration]);
+  }, [speed, stream, play.duration, stage]);
 
   // Sous-titres : la piste WebVTT de Moviez, dessinée dans le style de la maquette.
   const subSrc =
@@ -2012,7 +2047,7 @@ export default function PlayerModal({
   const canRemote = !canGoogleCast && !canAirPlay && Boolean(video?.remote?.prompt);
 
   const serverOptions =
-    subject.type === "movie" && !isSama
+    !isSama && !isAnime
       ? SERVERS.filter(
           (provider) =>
             provider.enabled() &&
@@ -2061,7 +2096,7 @@ export default function PlayerModal({
             ? "Films uniquement"
             : provider.id() === "moviez"
               ? subject.type === "series" ? "Séries & films" : "VF / VOSTFR"
-              : "Films",
+              : subject.type === "series" ? "Séries & films" : "Films",
           active: provider.id() === server,
           status: provider.id() === server ? activeStatus : "idle",
           disabled,

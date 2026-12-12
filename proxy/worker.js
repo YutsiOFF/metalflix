@@ -249,21 +249,27 @@ function metalflix3Input(url) {
   const params = url.searchParams;
   const year = Number.parseInt(params.get("year") || "", 10);
   const tmdbId = Number.parseInt(params.get("tmdbId") || "", 10);
+  const season = Number.parseInt(params.get("season") || "", 10);
+  const episode = Number.parseInt(params.get("episode") || "", 10);
   return {
     slug: params.get("slug") || "",
     title: params.get("title") || "",
     originalTitle: params.get("originalTitle") || "",
     year: Number.isFinite(year) ? year : null,
     tmdbId: Number.isFinite(tmdbId) ? tmdbId : null,
+    type: params.get("type") === "series" ? "series" : "movie",
+    season: Number.isFinite(season) ? season : 1,
+    episode: Number.isFinite(episode) ? episode : 1,
   };
 }
 
 /**
- * MetalFlix-3 : flux MP4 progressif de miaw.tv.
+ * MetalFlix-3 : flux MP4 progressif de miaw.tv (films et séries).
  *
  * Le site est statique (GitHub Pages) et miaw ne laisse pas une page étrangère
  * lire sa fiche : ce Worker fait la résolution côté serveur, puis renvoie un
- * simple 302 vers l'URL signée, pour un client d'API.
+ * simple 302 vers l'URL signée, pour un client d'API. MetalFlix-2 emprunte la
+ * même route sur une série, faute de catalogue de séries chez Zagziv.
  *
  * La page, elle, passe par `/media` : le CDN du pool refuse le référent du
  * site, et une 302 seule serait bloquée par le navigateur.
@@ -828,6 +834,9 @@ if (path.startsWith("/p/")) return playerPage(url);
     if (path === "/as/hls") return asMedia(url, request);
     if (path === "/api/stream/metalflix3/media") return metalflix3Media(url, request);
     if (path === "/api/stream/metalflix3") return metalflix3(url);
+    // Alias au nom de la source : MetalFlix-2 passe aussi par miaw sur une série.
+    if (path === "/api/stream/miaw/media") return metalflix3Media(url, request);
+    if (path === "/api/stream/miaw") return metalflix3(url);
     if (path === "/api/v2/stream") return stream(request);
     if (path === "/mz") return moviezSource(url);
     if (path === "/hls") return hls(url, request);

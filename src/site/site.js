@@ -2462,7 +2462,7 @@
         const logo = titleLogoCache.get(`${item.media_type}_${item.id}`) || currentModalMeta.logoUrl || null;
 
         if (!WATCH_INLINE || !window.MetalFlixPlayer) {
-          if (window.MetalFlixPlayer) window.MetalFlixPlayer.open({ item, anime: currentModalIsAnime, initial, logo });
+          if (window.MetalFlixPlayer) window.MetalFlixPlayer.open({ item, anime: currentModalIsAnime, initial, logo, seasons: currentModalMeta.totalSeasons || undefined });
           return;
         }
 
@@ -2475,7 +2475,7 @@
         renderWatchServerControls();
         updateWatchEndTimeDisplay();
         bindMarkDone();
-        window.MetalFlixPlayer.open({ item, anime: currentModalIsAnime, initial, logo, embed: screen });
+        window.MetalFlixPlayer.open({ item, anime: currentModalIsAnime, initial, logo, seasons: currentModalMeta.totalSeasons || undefined, embed: screen });
       }
 
       function bindMarkDone() {

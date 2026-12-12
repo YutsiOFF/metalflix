@@ -10,11 +10,14 @@ interface SiteItem {
   release_date?: string;
   overview?: string;
   vote_average?: number;
+  number_of_seasons?: number;
 }
 
 interface OpenRequest {
   item: SiteItem;
   anime?: boolean;
+  /** Nombre de saisons déjà filtré par le site (TMDB). */
+  seasons?: number | null;
   /** Logo officiel du titre (TMDB), pour l'écran de pause. */
   logo?: string | null;
   initial?: { season: number; episode: number; progress?: number; seconds?: number };
@@ -85,7 +88,7 @@ export default function PlayerHost() {
   }, []);
 
   if (!request) return null;
-  const { item, anime, initial, logo, embed } = request;
+  const { item, anime, initial, logo, embed, seasons } = request;
   const site = (window as Win).__mfSite;
   const series = item.media_type === "tv";
   const subject: PlaySubject = {
@@ -95,6 +98,7 @@ export default function PlayerHost() {
     poster: item.poster_path ? `${POSTER}${item.poster_path}` : undefined,
     year: Number((item.release_date ?? "").slice(0, 4)) || null,
     anime: Boolean(anime),
+    seasons: seasons ?? item.number_of_seasons ?? null,
     category: anime ? "anime" : series ? "serie" : "film",
     overview: item.overview || undefined,
     logo: logo || undefined,

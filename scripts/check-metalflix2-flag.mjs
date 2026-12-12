@@ -1,6 +1,7 @@
 /**
  * Vérifie les feature flags du registre : `VITE_METALFLIX2=0` retire
- * « MetalFlix-2 », sans casser les serveurs qui restent.
+ * « MetalFlix-2 », sans casser les serveurs qui restent. Vérifie aussi que les
+ * séries sont proposées sur 2 et 3, et retirées quand le relais manque.
  *
  * `node scripts/check-metalflix2-flag.mjs`
  */
@@ -14,7 +15,7 @@ const root = resolve(here, "..");
 const { build } = await import("esbuild");
 
 async function registry(env = {}) {
-  const tag = Object.keys(env).length ? Object.values(env).join("-") : "defaut";
+  const tag = Object.values(env).join("-") || "defaut";
   const out = join(tmpdir(), `servers-${tag}-${Math.random().toString(36).slice(2)}.mjs`);
   await build({
     absWorkingDir: root,
@@ -31,8 +32,10 @@ async function registry(env = {}) {
 }
 
 const film = { id: 27205, title: "Inception", year: 2010, type: "movie" };
-const labels = (module) =>
-  module.SERVERS.filter((provider) => provider.enabled() && provider.supports(film)).map((provider) => provider.label());
+const series = { id: 66732, title: "Stranger Things", year: 2016, type: "series" };
+const labelsFor = (module, subject) =>
+  module.SERVERS.filter((provider) => provider.enabled() && provider.supports(subject)).map((provider) => provider.label());
+const labels = (module) => labelsFor(module, film);
 
 let failures = 0;
 const check = (ok, message) => {
@@ -42,13 +45,13 @@ const check = (ok, message) => {
 
 const on = await registry();
 check(
-  JSON.stringify(labels(on)) === JSON.stringify(["MetalFlix", "MetalFlix-2"]),
+  JSON.stringify(labels(on)) === JSON.stringify(["MetalFlix", "MetalFlix-2", "MetalFlix - 3"]),
   `flags absents → ${JSON.stringify(labels(on))}`,
 );
 
 const offMf2 = await registry({ VITE_METALFLIX2: "0" });
 check(
-  JSON.stringify(labels(offMf2)) === JSON.stringify(["MetalFlix"]),
+  JSON.stringify(labels(offMf2)) === JSON.stringify(["MetalFlix", "MetalFlix - 3"]),
   `VITE_METALFLIX2=0 → ${JSON.stringify(labels(offMf2))}`,
 );
 
@@ -58,7 +61,7 @@ check(
   `serveur désactivé : bascule en dernier recours → ${offMf2.nextServer("metalflix2", film)}`,
 );
 check(
-  on.nextServer("metalflix2", film) === "moviez",
+  on.nextServer("metalflix2", film) === "metalflix3",
   `bascule automatique vers le serveur suivant → ${on.nextServer("metalflix2", film)}`,
 );
 check(
@@ -66,10 +69,29 @@ check(
   `premier serveur → le suivant (${on.nextServer("moviez", film)})`,
 );
 check(
-  on.SERVERS.map((provider) => provider.label()).join("|") === "MetalFlix|MetalFlix-2",
+  on.SERVERS.map((provider) => provider.label()).join("|") === "MetalFlix|MetalFlix-2|MetalFlix - 3",
   `ordre conservé → ${on.SERVERS.map((provider) => provider.label()).join(" > ")}`,
 );
 
-writeFileSync(join(tmpdir(), "metalflix2-flag.log"), `${JSON.stringify(labels(on))}\n${JSON.stringify(labels(offMf2))}\n`);
+// Les séries sont proposées sur les deux serveurs miaw ; elles disparaissent
+// avec le relais, qui porte la route de lecture.
+check(
+  JSON.stringify(labelsFor(on, series)) === JSON.stringify(["MetalFlix", "MetalFlix-2", "MetalFlix - 3"]),
+  `séries → ${JSON.stringify(labelsFor(on, series))}`,
+);
+const noProxy = await registry({ VITE_PLAYER_PROXY: "" });
+check(
+  JSON.stringify(labelsFor(noProxy, series)) === JSON.stringify(["MetalFlix"]),
+  `sans relais, une série ne garde que MetalFlix → ${JSON.stringify(labelsFor(noProxy, series))}`,
+);
+check(
+  JSON.stringify(labels(noProxy)) === JSON.stringify(["MetalFlix", "MetalFlix-2"]),
+  `sans relais, un film garde MetalFlix-2 → ${JSON.stringify(labels(noProxy))}`,
+);
+
+writeFileSync(
+  join(tmpdir(), "metalflix2-flag.log"),
+  `${JSON.stringify(labels(on))}\n${JSON.stringify(labelsFor(on, series))}\n`,
+);
 console.log(`\n${failures ? `${failures} contrôle(s) en échec` : "tous les contrôles passent"}\n`);
 process.exit(failures ? 1 : 0);

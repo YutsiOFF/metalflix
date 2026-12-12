@@ -5,10 +5,11 @@
  * bien dans le Worker (`proxy/worker.js`) que dans Node, pour les contrôles.
  *
  * Particularité de la source : la fiche ne contient aucune URL de fichier. La
- * page `/film/<slug>/regarder` publie une liste de lecteurs, dont un jeton
- * `blink` signé ; ce jeton redirige vers le pool `pro<N>.<hôte>/…/<fichier>.mp4`,
- * puis vers la même URL signée `?ff=<horodatage>.<hmac>`. La signature expire :
- * chaque lecture la refait, et rien n'est gardé plus de 20 minutes.
+ * page `/film/<slug>/regarder` (film) ou `/series/<slug>/episode/<n>/saison/<n>`
+ * (série) publie une liste de lecteurs, dont un jeton `blink` signé ; ce jeton
+ * redirige vers le pool `pro<N>.<hôte>/…/<fichier>.mp4`, puis vers la même URL
+ * signée `?ff=<horodatage>.<hmac>`. La signature expire : chaque lecture la
+ * refait, et rien n'est gardé plus de 20 minutes.
  *
  * Règle d'or : la page `/regarder` fait foi. La reconstruction du nom de
  * fichier n'est qu'un secours quand le scraping ne donne rien. Aucun titre,
@@ -27,6 +28,11 @@ export interface Metalflix3Input {
   year?: number | null;
   /** Identifiant TMDB : sert à choisir la bonne fiche dans la recherche. */
   tmdbId?: number | string | null;
+  /** Film ou série : miaw publie les deux, avec deux adresses différentes. */
+  type?: "movie" | "series";
+  /** Saison et épisode, pour une série. Ignorés pour un film. */
+  season?: number | null;
+  episode?: number | null;
 }
 
 export interface Metalflix3Result {
@@ -193,6 +199,14 @@ function miawHeaders(accept: string): Record<string, string> {
   };
 }
 
+/** L'adresse de lecture : une fiche de film, ou un épisode de série. */
+function watchPath(input: Metalflix3Input, slug: string): string {
+  if (input.type === "series") {
+    return `/series/${encodeURIComponent(slug)}/episode/${input.episode}/saison/${input.season}`;
+  }
+  return `/film/${encodeURIComponent(slug)}/regarder`;
+}
+
 /** Une page miaw, avec 3 tentatives et backoff sur 429 / 5xx. */
 async function miawPage(path: string): Promise<Hop> {
   let last: Hop = { status: 0, location: "", body: "" };
@@ -320,6 +334,44 @@ function pageTitle(html: string): string {
   ).replace(/\\"/g, '"');
 }
 
+/**
+ * Ce que la page d'un épisode annonce : la portée (série + identifiant TMDB)
+ * et le titre `S01E01` du document. C'est le contrôle anti-mauvais-épisode.
+ */
+function seriesPage(html: string): { kind: string; tmdbId: number; title: string; season: number; episode: number } {
+  const scope = /\\?"scope\\?"\s*:\s*\{\\?"kind\\?"\s*:\s*\\?"(movie|series)\\?"\s*,\s*\\?"tmdbId\\?"\s*:\s*(\d+)/.exec(html);
+  const head = /<title>([^<]*?)\s*S(\d{1,3})E(\d{1,4})/i.exec(html);
+  return {
+    kind: scope?.[1] ?? "",
+    tmdbId: Number(scope?.[2] ?? 0),
+    title: (head?.[1] ?? "").replace(/\s*[·|].*$/, "").trim(),
+    season: Number(head?.[2] ?? 0),
+    episode: Number(head?.[3] ?? 0),
+  };
+}
+
+/** Refuse une page qui ne parle pas de la série et de l'épisode demandés. */
+function seriesProblem(html: string, input: Metalflix3Input): string {
+  const page = seriesPage(html);
+  if (page.kind && page.kind !== "series") return "fiche d'un film";
+  if (page.tmdbId && input.tmdbId && page.tmdbId !== Number(input.tmdbId)) {
+    return `identifiant différent (${page.tmdbId})`;
+  }
+  // L'identifiant TMDB est le signal le plus fort : un titre localisé ne doit
+  // pas faire refuser la bonne fiche.
+  const sameId = page.tmdbId > 0 && input.tmdbId != null && page.tmdbId === Number(input.tmdbId);
+  if (!sameId) {
+    if (!page.title) return "titre de la série illisible";
+    const wanted = [norm(input.title), norm(input.originalTitle ?? "")].filter(Boolean);
+    const score = wanted.length ? Math.max(...wanted.map((title) => similarity(norm(page.title), title))) : 0;
+    if (score < 0.6) return `titre différent (${page.title})`;
+  }
+  if (page.season && page.episode && (page.season !== input.season || page.episode !== input.episode)) {
+    return `épisode différent (S${page.season}E${page.episode})`;
+  }
+  return "";
+}
+
 /* --------------------------------------------------- recherche du slug -- */
 
 interface SearchHit {
@@ -356,7 +408,9 @@ async function findSlug(input: Metalflix3Input): Promise<string> {
     } catch {
       continue;
     }
-    const all = hits.filter((hit) => hit.slug && hit.kind !== "series");
+    const all = hits.filter((hit) =>
+      hit.slug && (input.type === "series" ? hit.kind === "series" : hit.kind !== "series"),
+    );
     const available = all.filter((hit) => hit.available !== false);
     const movies = available.length ? available : all;
     if (!movies.length) continue;
@@ -509,17 +563,23 @@ const stats: Metalflix3Health = {
 
 function normalizeInput(raw: Metalflix3Input): Metalflix3Input {
   const year = raw.year == null || raw.year === ("" as unknown) ? 0 : Number(raw.year);
+  const season = raw.season == null ? 0 : Number(raw.season);
+  const episode = raw.episode == null ? 0 : Number(raw.episode);
   return {
     slug: raw.slug == null ? "" : String(raw.slug).trim(),
     title: raw.title == null ? "" : String(raw.title),
     originalTitle: raw.originalTitle == null ? "" : String(raw.originalTitle),
     year: Number.isFinite(year) && year > 0 ? year : null,
     tmdbId: raw.tmdbId == null ? null : String(raw.tmdbId),
+    type: raw.type === "series" ? "series" : "movie",
+    season: Number.isFinite(season) && season > 0 ? Math.trunc(season) : 1,
+    episode: Number.isFinite(episode) && episode > 0 ? Math.trunc(episode) : 1,
   };
 }
 
 function cacheKey(input: Metalflix3Input): string {
-  return input.slug?.trim() || String(input.tmdbId ?? "") || norm(input.title);
+  const base = input.slug?.trim() || String(input.tmdbId ?? "") || norm(input.title);
+  return input.type === "series" ? `series:${base}:s${input.season}e${input.episode}` : `movie:${base}`;
 }
 
 function purge(): void {
@@ -552,19 +612,27 @@ function failure(slug: string, tried: Set<string>, scraped: boolean, status: num
 /* -------------------------------------------------------------- résolution -- */
 
 async function scrape(input: Metalflix3Input, slug: string, tried: Set<string>): Promise<{ url: string; status: number }> {
-  const page = await miawPage(`/film/${encodeURIComponent(slug)}/regarder`);
+  const page = await miawPage(watchPath(input, slug));
   if (page.status !== 200) return { url: "", status: page.status };
 
-  const year = pageYear(page.body);
-  if (input.year && year && Math.abs(year - input.year) > 1) {
-    // Fiche d'un autre film : on ne sert rien d'elle.
-    return { url: "", status: 409 };
-  }
+  if (input.type === "series") {
+    const problem = seriesProblem(page.body, input);
+    if (problem) {
+      trace({ slug, status: 409, detail: problem, type: "series", season: input.season, episode: input.episode });
+      return { url: "", status: 409 };
+    }
+  } else {
+    const year = pageYear(page.body);
+    if (input.year && year && Math.abs(year - input.year) > 1) {
+      // Fiche d'un autre film : on ne sert rien d'elle.
+      return { url: "", status: 409 };
+    }
 
-  const shown = pageTitle(page.body);
-  const wanted = [norm(input.title), norm(input.originalTitle ?? "")].filter(Boolean);
-  if (shown && wanted.length && Math.max(...wanted.map((title) => similarity(norm(shown), title))) < 0.6) {
-    return { url: "", status: 409 };
+    const shown = pageTitle(page.body);
+    const wanted = [norm(input.title), norm(input.originalTitle ?? "")].filter(Boolean);
+    if (shown && wanted.length && Math.max(...wanted.map((title) => similarity(norm(shown), title))) < 0.6) {
+      return { url: "", status: 409 };
+    }
   }
 
   const direct = pickSigned(signedIn(page.body), input);
@@ -603,13 +671,22 @@ async function run(input: Metalflix3Input): Promise<Metalflix3Result> {
     if (scraped.url) return success(input, found, scraped.url, "scraping", tried, scraped.status);
     slug = found;
   }
-  // 3. Reconstruction du nom de fichier, testée sur pro1 → pro6.
-  const rebuilt = await rebuild(input, tried, lastNode);
-  if (rebuilt && (await validates(rebuilt))) {
-    return success(input, slug, rebuilt, "reconstruction", tried, 200);
+  // 3. Reconstruction du nom de fichier, testée sur pro1 → pro6. Les séries
+  // n'ont pas de nom de fichier devinable : leur page d'épisode fait foi.
+  if (input.type === "movie") {
+    const rebuilt = await rebuild(input, tried, lastNode);
+    if (rebuilt && (await validates(rebuilt))) {
+      return success(input, slug, rebuilt, "reconstruction", tried, 200);
+    }
   }
 
-  return failure(slug, tried, scrapedPage, lastStatus, "Aucun flux MP4 lisible pour ce film");
+  return failure(
+    slug,
+    tried,
+    scrapedPage,
+    lastStatus,
+    input.type === "series" ? "Aucun flux MP4 lisible pour cet épisode" : "Aucun flux MP4 lisible pour ce film",
+  );
 }
 
 function success(
@@ -630,7 +707,7 @@ function success(
   const result: Metalflix3Result = {
     ok: true,
     url,
-    slug: slug || cacheKey(input),
+    slug: slug || String(input.tmdbId ?? "") || norm(input.title),
     node,
     mode,
     scraped: mode === "scraping",
@@ -643,9 +720,10 @@ function success(
 }
 
 /**
- * Résout la lecture d'un film. Le cache de 20 minutes ne garde que des succès :
- * une URL signée expirée ne doit jamais resservir. Un même slug ne déclenche
- * qu'une résolution à la fois, même sous plusieurs appels simultanés.
+ * Résout la lecture d'un film ou d'un épisode. Le cache de 20 minutes ne garde
+ * que des succès : une URL signée expirée ne doit jamais resservir. Un même
+ * slug (et le même épisode) ne déclenche qu'une résolution à la fois, même sous
+ * plusieurs appels simultanés.
  */
 export async function resolveMetalflix3(raw: Metalflix3Input): Promise<Metalflix3Result> {
   const input = normalizeInput(raw);
