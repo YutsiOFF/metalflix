@@ -559,7 +559,9 @@ async function validate(
 
 const streamCache = new Map<string, CachedStream>();
 const idCache = new Map<string, CachedId>();
-const pending = new Map<string, Promise<Metalflix4Result>>();
+// Pas de promesse partagée entre requêtes : Cloudflare refuse qu'une requête
+// attende une promesse créée par une autre (1101 quand Chrome chevauche ses
+// requêtes Range). Le cache des succès suffit à éviter les appels répétés.
 
 let resolutions = 0;
 let failures = 0;
@@ -696,24 +698,13 @@ export async function resolveMetalflix4(
     return { ...cached.value, cached: true, searches: 0 };
   }
 
-  const running = pending.get(key);
-  if (running) {
-    const result = await running;
-    return { ...result, cached: true, searches: 0 };
+  resolutions += 1;
+  const result = await resolveFresh(input, settings);
+  if (result.ok) {
+    streamCache.set(key, { value: result, expires: Date.now() + CACHE_TTL });
+    purge();
   }
-
-  const job = (async () => {
-    resolutions += 1;
-    const result = await resolveFresh(input, settings);
-    if (result.ok) {
-      streamCache.set(key, { value: result, expires: Date.now() + CACHE_TTL });
-      purge();
-    }
-    return result;
-  })().finally(() => pending.delete(key));
-
-  pending.set(key, job);
-  return job;
+  return result;
 }
 
 /** Une signature morte se rejoue sans vider le mapping slug → ID. */

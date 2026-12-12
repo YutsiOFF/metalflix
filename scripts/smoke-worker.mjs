@@ -71,4 +71,26 @@ for (const target of targets) {
   }
 }
 
+// Chrome ouvre plusieurs requêtes Range en parallèle : deux appels simultanés
+// ne doivent pas se partager une promesse (Cloudflare rend alors une 500).
+{
+  const url = `${base}/api/stream/metalflix4/media?slug=999999-malfaisante&title=Malfaisante&year=2026&type=movie`;
+  const one = async () => {
+    const res = await fetch(url, { headers: { Range: "bytes=0-1023" } });
+    return { status: res.status, bytes: (await res.arrayBuffer()).byteLength };
+  };
+  try {
+    const [a, b] = await Promise.all([one(), one()]);
+    if (a.status !== 206 || b.status !== 206 || a.bytes < 1024 || b.bytes < 1024) {
+      failures += 1;
+      console.error(`[smoke] ECHEC deux lectures simultanées : ${a.status}/${b.status}, ${a.bytes}/${b.bytes} octets`);
+    } else {
+      console.log("[smoke] OK deux lectures simultanées (MetalFlix - 4)");
+    }
+  } catch (error) {
+    failures += 1;
+    console.error(`[smoke] ECHEC deux lectures simultanées : ${error instanceof Error ? error.message : String(error)}`);
+  }
+}
+
 if (failures) process.exit(1);
