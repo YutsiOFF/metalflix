@@ -667,6 +667,198 @@ async function asMedia(url, request) {
   });
 }
 
+/* ------------------------------------------------------------------ Frembed */
+
+/**
+ * Frembed ne publie qu'une adresse de lecteur par titre. Ses serveurs vivent
+ * dans la page du lecteur : `/api/films` liste sept emplacements (`link1` …
+ * `link7`) par langue, et `/api/stream` redirige vers l'hébergeur réel. Cette
+ * page refuse les requêtes sans référent et n'ouvre pas le CORS : la liste est
+ * donc relevée ici, une fois, puis servie au site.
+ */
+const FB_ORIGIN = "https://frembed.cv";
+const FB_UA =
+  "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36";
+const FB_LANGS = [
+  ["VF", ""],
+  ["VOSTFR", "vostfr"],
+  ["VO", "vo"],
+];
+/** Liste gardée quelques minutes : un titre rouvert ne relance rien. */
+const fbCache = new Map();
+
+/** Nom lisible de l'hébergeur, d'après le domaine de la redirection. */
+function frembedHost(location) {
+  let host = "";
+  try {
+    host = new URL(location).hostname.replace(/^www\./, "");
+  } catch {
+    return { name: "Inconnu", host: "" };
+  }
+  if (/dood/i.test(host)) return { name: "Doodstream", host };
+  if (/voe/i.test(host)) return { name: "Voe", host };
+  if (/uqload/i.test(host)) return { name: "Uqload", host };
+  if (/vidara/i.test(host)) return { name: "Vidara", host };
+  if (/netu/i.test(host)) return { name: "Netu", host };
+  if (/playmogo/i.test(host)) return { name: "Playmogo", host };
+  // Miroirs sans nom connu : le domaine entier reste plus parlant qu'un préfixe.
+  return { name: host, host };
+}
+
+async function frembedList(url) {
+  const id = (url.searchParams.get("id") || url.pathname.split("/")[3] || "").trim();
+  if (!/^[a-z0-9]{2,20}$/i.test(id)) return json({ error: "identifiant invalide" }, 400);
+
+  const hit = fbCache.get(id);
+  if (hit && Date.now() - hit.at < 10 * 60_000) return json(hit.data);
+
+  const page = `${FB_ORIGIN}/films?id=${id}`;
+  const headers = { "user-agent": FB_UA, referer: page, accept: "application/json" };
+  const response = await fetch(`${FB_ORIGIN}/api/films?id=${id}&idType=tmdb`, { headers });
+  if (!response.ok) return json({ error: `frembed ${response.status}`, sources: [] }, 502);
+  const data = await response.json().catch(() => null);
+  if (!data || typeof data !== "object") return json({ error: "réponse illisible", sources: [] }, 502);
+
+  const sources = [];
+  for (let slot = 1; slot <= 7; slot += 1) {
+    for (const [lang, suffix] of FB_LANGS) {
+      const key = `link${slot}${suffix}`;
+      if (!data[key]) continue;
+      // `redirect: manual` : on lit l'adresse de l'hébergeur sans la suivre.
+      const hop = await fetch(`${FB_ORIGIN}${data[key]}`, { headers, redirect: "manual" });
+      const location = hop.headers.get("location") || "";
+      if (!location) continue;
+      const host = frembedHost(location);
+      sources.push({
+        id,
+        slot: key,
+        lang,
+        host: host.name,
+        domain: host.host,
+        quality: (suffix === "vostfr" ? data.qualityVostfr : data.quality) || data.quality || "HD",
+        frame: `${FB_ORIGIN}/films?id=${id}&server=${key}`,
+      });
+    }
+  }
+
+  const payload = { id, title: data.title || "", sources };
+  fbCache.set(id, { at: Date.now(), data: payload });
+  return json(payload);
+}
+
+/**
+ * Doodstream : la page porte un jeton (`pass_md5`), et l'adresse du fichier
+ * vient d'un second appel, auquel s'ajoutent dix caractères tirés au hasard et
+ * deux paramètres. Sans eux, le fichier répond 403.
+ */
+async function doodFile(pageUrl, html) {
+  const pass = /(\/pass_md5\/[^"'\\\s]+)/.exec(html);
+  if (!pass) return null;
+  const token = pass[1].split("/").pop();
+  const origin = new URL(pageUrl).origin;
+  const res = await fetch(`${origin}${pass[1]}`, {
+    headers: { "user-agent": FB_UA, referer: pageUrl, accept: "*/*" },
+    signal: AbortSignal.timeout(8000),
+  });
+  if (!res.ok) return null;
+  const prefix = (await res.text()).trim();
+  if (!/^https?:\/\//.test(prefix)) return null;
+  const alphabet = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+  let random = "";
+  for (let index = 0; index < 10; index += 1) {
+    random += alphabet[Math.floor(Math.random() * alphabet.length)];
+  }
+  return { kind: "mp4", url: `${prefix}${random}?token=${token}&expiry=${Date.now()}` };
+}
+
+/** Page d'un hébergeur → le fichier qu'elle cache (HLS ou MP4 progressif). */
+async function fbExtract(pageUrl, html) {
+  // 1. Une playlist est parfois écrite telle quelle.
+  const hls = /https?:\/\/[^"'\\\s]+?\.m3u8[^"'\\\s]*/.exec(html);
+  if (hls) return { kind: "hls", url: hls[0] };
+
+  // 2. uqload et ses miroirs : la configuration est empaquetée.
+  const decoded = unpack(html);
+  if (decoded) {
+    const file =
+      /file\s*:\s*["']([^"']+)["']/.exec(decoded) ||
+      /src\s*:\s*["']([^"']+\.(?:mp4|m3u8)[^"']*)["']/.exec(decoded) ||
+      /(https?:\/\/[^"'\s]+?\.(?:mp4|m3u8)[^"'\s]*)/.exec(decoded);
+    if (file) return { kind: /\.m3u8/.test(file[1]) ? "hls" : "mp4", url: file[1] };
+  }
+
+  // 3. Doodstream.
+  if (/dood/i.test(pageUrl)) {
+    const dood = await doodFile(pageUrl, html);
+    if (dood) return dood;
+  }
+
+  // 4. Voe et les miroirs : l'adresse est dans un JSON de la page.
+  const json =
+    /"(?:source|file|src)"\s*:\s*"(https?:[^"]+)"/i.exec(html) ||
+    /'((?:https?:)?\\?\/\\?\/[^']+?\.(?:mp4|m3u8)[^']*)'/i.exec(html);
+  if (json) {
+    const url = json[1].replace(/\\\//g, "/");
+    return { kind: /\.m3u8/.test(url) ? "hls" : "mp4", url };
+  }
+
+  // 5. Dernier recours : un fichier écrit en clair.
+  const mp4 = [...html.matchAll(/https?:\\?\/\\?\/[^"'\\\s]+?\.(?:mp4|m3u8)[^"'\\\s]*/gi)]
+    .map((match) => match[0].replace(/\\\//g, "/"))
+    .find((url) => !/favicon|preview|poster|thumb/i.test(url));
+  if (mp4) return { kind: /\.m3u8/.test(mp4) ? "hls" : "mp4", url: mp4 };
+
+  return null;
+}
+
+/**
+ * Un emplacement Frembed → le fichier à jouer. Le site demande ce fichier au
+ * relais puis le lit dans SON lecteur : la page de l'hébergeur, ses publicités
+ * et son propre cadre ne quittent jamais le serveur.
+ */
+async function frembedStream(url) {
+  const id = (url.searchParams.get("id") || "").trim();
+  const slot = (url.searchParams.get("slot") || "").trim();
+  if (!/^[a-z0-9]{2,20}$/i.test(id) || !/^link[1-7](vostfr|vo)?$/i.test(slot)) {
+    return json({ error: "paramètres invalides" }, 400);
+  }
+
+  const cacheKey = `${id}:${slot}`;
+  const hit = fbCache.get(cacheKey);
+  if (hit && Date.now() - hit.at < 5 * 60_000) return json(hit.data);
+
+  const headers = {
+    "user-agent": FB_UA,
+    referer: `${FB_ORIGIN}/films?id=${id}`,
+    accept: "text/html,application/xhtml+xml,*/*",
+  };
+  try {
+    // Un hébergeur qui ne répond pas ne doit pas laisser le lecteur en attente.
+    const res = await fetch(
+      `${FB_ORIGIN}/api/stream?type=movie&tmdb=${id}&server=${encodeURIComponent(slot)}`,
+      { headers, redirect: "follow", signal: AbortSignal.timeout(14000) },
+    );
+    const pageUrl = res.url;
+    const html = await res.text();
+    if (!html) return json({ error: "page vide", host: pageUrl }, 502);
+
+    const file = await fbExtract(pageUrl, html);
+    if (!file) return json({ error: "aucun fichier trouvé", host: pageUrl }, 404);
+
+    const payload = {
+      ...file,
+      // Le fichier n'accepte que les requêtes de son propre site.
+      referer: `${new URL(pageUrl).origin}/`,
+      host: new URL(pageUrl).hostname,
+    };
+    fbCache.set(cacheKey, { at: Date.now(), data: payload });
+    return json(payload);
+  } catch (error) {
+    // Hébergeur injoignable depuis cette région : le site propose un autre serveur.
+    return json({ error: String(error && error.message ? error.message : error), sources: [] }, 502);
+  }
+}
+
 export default {
   async fetch(request) {
     const url = new URL(request.url);
@@ -683,13 +875,15 @@ export default {
       });
     }
 
-if (path.startsWith("/p/")) return playerPage(url);
+if (path.startsWith("/p/")) return playerPage(url);
     if (path === "/yt") return trailer(url);
     if (path === "/as/info") return asInfo(url);
     if (path.startsWith("/as/p/")) return asPlayer(url);
     if (path === "/as/hls") return asMedia(url, request);
     if (path === "/api/v2/stream") return stream(request);
     if (path === "/mz") return moviezSource(url);
+    if (path === "/fb/stream") return frembedStream(url);
+    if (path.startsWith("/fb/")) return frembedList(url);
     if (path === "/hls") return hls(url, request);
     if (path.startsWith("/player2/") || path.startsWith("/anime/") || path.startsWith("/static/")) {
       return asset(request, url);

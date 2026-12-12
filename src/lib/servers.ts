@@ -5,12 +5,12 @@
  * exact et leur disponibilité. Ajouter une source ne touche ni PlayerModal ni
  * les autres serveurs.
  */
+import { FREMBED_ENABLED } from "./frembed";
 import { health, resolveFilm, type PlaybackFilm, type ProviderHealth, type Resolution } from "./metalflix2";
-import { LOOSTREAM_ENABLED } from "./loostream";
 
-export { LOOSTREAM_ENABLED };
+export { FREMBED_ENABLED };
 
-export type ServerId = "moviez" | "vfstream" | "metalflix2" | "loostream";
+export type ServerId = "moviez" | "vfstream" | "metalflix2" | "frembed";
 
 export interface ServerFilm extends PlaybackFilm {
   type: "movie" | "series";
@@ -55,20 +55,20 @@ const metalflix2Provider: PlaybackProvider = {
 };
 
 /**
- * LooStream : addon auto-hébergé, rendu par notre page /player. Le sélecteur de
- * sources (MetalFlix-3 … MetalFlix-12) vit dans cette page, pas ici.
- * `VITE_LOOSTREAM=0` le retire du sélecteur.
+ * Frembed : catalogue tiers, lu dans notre cadre. Ses serveurs s'affichent
+ * numérotés (MetalFlix-3 … MetalFlix-12) dans le sélecteur ; le provider
+ * lui-même ne s'y montre pas. `VITE_FREMBED=0` le retire.
  */
-const loostreamProvider: PlaybackProvider = {
-  id: () => "loostream",
-  label: () => "LooStream",
-  enabled: () => LOOSTREAM_ENABLED,
-  // Le relais et le lecteur du site sont faits pour les films.
+const frembedProvider: PlaybackProvider = {
+  id: () => "frembed",
+  label: () => "Frembed",
+  enabled: () => FREMBED_ENABLED,
+  // Le catalogue tiers et notre cadre sont faits pour les films.
   supports: (film) => film.type === "movie" && !film.anime,
 };
 
-/** Ordre du sélecteur : MetalFlix, MetalFlix-2, puis LooStream. */
-export const SERVERS: PlaybackProvider[] = [moviezProvider, metalflix2Provider, loostreamProvider];
+/** Ordre du sélecteur : MetalFlix, MetalFlix-2, puis Frembed. */
+export const SERVERS: PlaybackProvider[] = [moviezProvider, metalflix2Provider, frembedProvider];
 
 export function providerOf(id: ServerId): PlaybackProvider {
   return SERVERS.find((provider) => provider.id() === id) ?? moviezProvider;

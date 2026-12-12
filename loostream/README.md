@@ -101,27 +101,6 @@ L'iframe envoie elle-même `{ type: "switch-server", server: "moviez" }` quand o
 clique sur `MetalFlix-1` / `MetalFlix-2` : le site bascule alors sur le
 fournisseur déjà en place.
 
-## Téléphone et autres appareils
-
-Un téléphone qui ouvre `github.io` ne peut pas joindre `127.0.0.1` : c'est le
-téléphone lui-même, pas la machine du service. Il faut donc une adresse HTTPS
-publique vers le port 7000 :
-
-```bat
-tunnel.cmd            # cloudflared : affiche https://….trycloudflare.com
-```
-
-Ensuite, une seule fois par appareil :
-
-```
-https://yutsioff.github.io/metalflix/?ls=https://….trycloudflare.com
-```
-
-L'adresse est mémorisée par le navigateur (clé `metalflix:loostream-origin`).
-On la change dans le menu « Serveur » avec « Adresse LooStream… » ; un champ
-vide revient à la détection automatique. L'adresse `trycloudflare` change à
-chaque démarrage du tunnel : un compte ngrok gratuit donne une adresse fixe.
-
 ## Contrôles
 
 ```bash

@@ -10,7 +10,9 @@ export const API_BASE = "https://api.moviez.ac";
  * origin (a plain iframe on a foreign site gets a 403 and no video). Set to an
  * empty string to fall back to the raw, ad-supported Moviez page.
  */
-export const PLAYER_PROXY = "https://site-23c9d24b0ff64195bb28e22f1e3c60f2.freebuff.page";
+export const PLAYER_PROXY =
+  ((import.meta.env ?? {}) as Record<string, string | undefined>).VITE_PLAYER_PROXY ??
+  "https://site-23c9d24b0ff64195bb28e22f1e3c60f2.freebuff.page";
 
 export interface MoviezCheck {
   available: boolean;

@@ -24,14 +24,7 @@ import {
   type MoviezLang,
   type MoviezStream,
 } from "../lib/moviez";
-import {
-  checkOrigin as checkLooStreamOrigin,
-  fetchSources as fetchLoostreamSources,
-  forgetOrigin as forgetLooStreamOrigin,
-  readOrigin as readLooStreamOrigin,
-  saveOrigin as saveLooStreamOrigin,
-  type LoostreamSource,
-} from "../lib/loostream";
+import { fetchSources as fetchFrembedSources, resolveStream as resolveFrembedStream, sourceTooltip, type FrembedSource } from "../lib/frembed";
 import {
   castReady,
   castStream,
@@ -206,13 +199,16 @@ export default function PlayerModal({
   const [notice, setNotice] = useState("");
   /** La playlist MetalFlix-2 n'a pas pu être lue : l'iframe du moteur reprend. */
   const [mf2Fail, setMf2Fail] = useState(false);
-  /** Sources LooStream du titre (MetalFlix-3 … MetalFlix-12). */
-  const [lsList, setLsList] = useState<LoostreamSource[]>([]);
-  const [lsPick, setLsPick] = useState(0);
-  /** Relit les sources après une nouvelle adresse de service. */
-  const [lsForce, setLsForce] = useState(0);
+  /** Sources Frembed du titre (MetalFlix-3 … MetalFlix-12). */
+  const [fbList, setFbList] = useState<FrembedSource[]>([]);
+  const [fbPick, setFbPick] = useState(0);
   /** Titre de la liste affichée : une liste appartient toujours à un seul titre. */
-  const lsFilm = useRef<number | null>(null);
+  const fbFilm = useRef<number | null>(null);
+  /** Le fichier de la source Frembed choisie : il se lit dans NOTRE lecteur. */
+  const [fbStream, setFbStream] = useState<{ state: "idle" | "loading" | "ready" | "failed"; stream: MoviezStream | null }>({
+    state: "idle",
+    stream: null,
+  });
 
   /**
    * Ce que le `<video>` joue. MetalFlix-2 publie une playlist HLS : quand
@@ -236,23 +232,48 @@ export default function PlayerModal({
   }, [server, mf2, mf2Fail]);
 
   /**
-   * LooStream : la source choisie passe par le relais et se lit dans NOTRE
-   * lecteur — même surface, mêmes contrôles que MetalFlix, aucune iframe.
+   * Frembed : chaque serveur ouvre son lecteur dans notre cadre, avec
+   * l'emplacement (Doodstream, Voe, Uqload…) déjà choisi.
    */
-  const lsStream = useMemo<MoviezStream | null>(() => {
-    if (server !== "loostream") return null;
-    const entry = lsList[lsPick];
-    if (!entry?.stream) return null;
-    return { hls: entry.stream, duration: null, kind: entry.kind };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [server, lsList, lsPick]);
+  const fbFrame = useMemo<string>(() => {
+    if (server !== "frembed") return "";
+    return fbList[fbPick]?.frame ?? "";
+  }, [server, fbList, fbPick]);
 
-  /** Le flux actif : Moviez, MetalFlix-2, ou la source LooStream choisie. */
+  /**
+   * Frembed : le relais extrait le fichier de la page de l'hébergeur, et c'est
+   * ce fichier que notre lecteur joue. La page d'origine n'est qu'un secours.
+   */
+  useEffect(() => {
+    if (server !== "frembed") return;
+    const entry = fbList[fbPick];
+    if (!entry) return;
+    let alive = true;
+    setFbStream({ state: "loading", stream: null });
+    setSourceFail(false);
+    void resolveFrembedStream(entry)
+      .then((file) => {
+        if (!alive) return;
+        const relay = `${PLAYER_PROXY}/as/hls?u=${encodeURIComponent(file.url)}&r=${encodeURIComponent(file.referer)}`;
+        setFbStream({ state: "ready", stream: { hls: relay, duration: null, kind: file.kind === "hls" ? "hls" : "file" } });
+      })
+      .catch(() => {
+        if (alive) setFbStream({ state: "failed", stream: null });
+      });
+    return () => {
+      alive = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [server, fbList, fbPick]);
+
+  /** Le flux actif : Moviez, MetalFlix-2, ou le fichier Frembed dans notre lecteur. */
   const stream = useMemo(
-    () => (server === "metalflix2" ? mf2Stream : server === "loostream" ? lsStream : source),
-    [server, mf2Stream, lsStream, source],
+    () => (server === "metalflix2" ? mf2Stream : server === "frembed" ? fbStream.stream : source),
+    [server, mf2Stream, source, fbStream.stream],
   );
   const [sourceFail, setSourceFail] = useState(false);
+  /** Frembed : sans fichier jouable, la page de l'hébergeur reprend la main. */
+  const fbFallback = Boolean(fbFrame) && (fbStream.state === "failed" || sourceFail);
   // True when the failure is not an outage: the source holds no file (yet).
   const [noStream, setNoStream] = useState(false);
   // Safari on iOS refuses a sounding autoplay without a gesture: the viewer
@@ -544,68 +565,38 @@ export default function PlayerModal({
   // Les sources du titre sont lues une fois, puis gardées pour le sélecteur.
   useEffect(() => {
     if (subject.type !== "movie" || subject.anime) {
-      setLsList([]);
-      lsFilm.current = null;
+      setFbList([]);
+      fbFilm.current = null;
       return;
     }
-    if (lsFilm.current !== subject.id) {
-      lsFilm.current = subject.id;
-      setLsList([]);
-      setLsPick(0);
+    if (fbFilm.current !== subject.id) {
+      fbFilm.current = subject.id;
+      setFbList([]);
+      setFbPick(0);
     }
     let alive = true;
-    void fetchLoostreamSources({ id: subject.id, type: "movie" })
+    void fetchFrembedSources({ id: subject.id })
       .then((list) => {
         if (!alive) return;
-        setLsList(list);
-        setLsPick((value) => (value < list.length ? value : 0));
+        setFbList(list);
+        setFbPick((value) => (value < list.length ? value : 0));
       })
       // Une panne passagère ne doit pas vider la liste : on garde celle du titre.
       .catch(() => {});
     return () => {
       alive = false;
     };
-  }, [subject.id, subject.type, subject.anime, lsForce]);
+  }, [subject.id, subject.type, subject.anime]);
 
-  const lsSource = lsList[lsPick]?.label ?? "";
-
-  /**
-   * Adresse du service LooStream. Un téléphone ne joint jamais 127.0.0.1 (c'est
-   * lui-même) : le visiteur colle l'adresse du tunnel, retenue ensuite.
-   */
-  const connectLooStream = () => {
-    setPop(null);
-    const answer = window.prompt(
-      "Adresse du service LooStream\n(par ex. https://mon-tunnel.ngrok-free.app)\nLaissez vide pour oublier l'adresse.",
-      readLooStreamOrigin(),
-    );
-    if (answer === null) return;
-    if (!answer.trim()) {
-      forgetLooStreamOrigin();
-      setLsList([]);
-      setLsForce((value) => value + 1);
-      setNotice("Adresse LooStream oubliée.");
-      return;
-    }
-    setNotice("Connexion au service LooStream…");
-    void checkLooStreamOrigin(answer).then((ok) => {
-      if (!ok) {
-        setNotice("Ce service ne répond pas. Vérifiez l'adresse du tunnel.");
-        return;
-      }
-      saveLooStreamOrigin(answer);
-      setNotice("Service LooStream connecté.");
-      setLsForce((value) => value + 1);
-    });
-  };
+  const fbSource = fbList[fbPick]?.label ?? "";
 
   const playing =
     server === "vfstream"
       ? vf.state === "ready"
       : server === "metalflix2"
         ? mf2.state === "ready"
-        : server === "loostream"
-          ? Boolean(stream)
+        : server === "frembed"
+          ? Boolean(fbStream.stream)
           : status === "ready";
 
   
@@ -777,7 +768,7 @@ export default function PlayerModal({
       }
       // LooStream : le jeton est frais à chaque résolution ; une source morte
       // ne se répare pas. On propose la suivante.
-      if (serverRef.current === "loostream") {
+      if (serverRef.current === "frembed") {
         setSourceFail(true);
         return;
       }
@@ -1777,6 +1768,7 @@ export default function PlayerModal({
   const frameMode =
     (status === "ready" && reachable !== false && isSama) ||
     Boolean(vfSrc) ||
+    fbFallback ||
     (server === "metalflix2" && mf2.state === "ready" && Boolean(mf2.result) && !stream);
 
   const qualityLabel = level >= 0 && levels[level] ? `${levels[level]}p` : height ? `${height}p` : "Auto";
@@ -2018,12 +2010,10 @@ export default function PlayerModal({
         )
       : [];
 
-  // LooStream ne s'affiche pas sous son nom : ses sources numérotées prennent
+  // Frembed ne s'affiche pas sous son nom : ses sources numérotées prennent
   // sa place dans la liste des serveurs.
-  const serverChoices = serverOptions.filter((provider) => provider.id() !== "loostream");
-  /** LooStream est proposé pour ce titre : son entrée de connexion suit. */
-  const lsAvailable = serverOptions.some((provider) => provider.id() === "loostream");
-  const serverMenuSize = serverChoices.length + (lsList.length ? 1 : 0) + (lsAvailable ? 1 : 0);
+  const serverChoices = serverOptions.filter((provider) => provider.id() !== "frembed");
+  const serverMenuSize = serverChoices.length + (fbList.length ? 1 : 0);
 
   const hudHidden = ownVideo && !awake && play.playing && !pop && !drawer && !upVisible;
   const pauseVisible =
@@ -2157,17 +2147,30 @@ export default function PlayerModal({
           />
         ) : null}
 
-        {server === "loostream" && sourceFail ? (
+        {server === "frembed" && fbFallback ? (
+          <iframe
+            key={fbFrame}
+            ref={frameRef}
+            className="mfp-frame"
+            src={fbFrame}
+            title={`Lecteur ${fbSource || "Frembed"} — ${subject.title}`}
+            allow="autoplay; fullscreen; encrypted-media; picture-in-picture"
+            allowFullScreen
+            referrerPolicy="origin"
+          />
+        ) : null}
+
+        {server === "frembed" && sourceFail ? (
           stateBox(
             <>
-              <h3>{lsSource || "Cette source"} ne répond pas</h3>
+              <h3>{fbSource || "Cette source"} ne répond pas</h3>
               <p>Le flux n&apos;a pas démarré. Passe à la source suivante.</p>
               <div className="mfp-state-actions">
                 {pill(
                   "Source suivante",
                   () => {
                     setSourceFail(false);
-                    setLsPick((value) => Math.min(value + 1, Math.max(0, lsList.length - 1)));
+                    setFbPick((value) => Math.min(value + 1, Math.max(0, fbList.length - 1)));
                   },
                   true,
                 )}
@@ -2178,6 +2181,32 @@ export default function PlayerModal({
         ) : null}
 
         {/* États : chargement, indisponible, erreurs — mêmes actions qu'avant. */}
+        {server === "frembed" && fbStream.state === "loading"
+          ? stateBox(
+              <>
+                <div className="mfp-spin" aria-hidden="true" />
+                <p>Recherche du flux…</p>
+              </>,
+            )
+          : null}
+        {server === "frembed" && fbStream.state === "failed" && !fbFrame
+          ? stateBox(
+              <>
+                <h3>{fbSource || "Cette source"} ne répond pas</h3>
+                <p>Le relais n&apos;a pas trouvé de fichier sur cet hébergeur.</p>
+                <div className="mfp-state-actions">
+                  {pill(
+                    "Source suivante",
+                    () => {
+                      setFbPick((value) => Math.min(value + 1, Math.max(0, fbList.length - 1)));
+                    },
+                    true,
+                  )}
+                  {pill("Revenir à MetalFlix", () => setServer("moviez"))}
+                </div>
+              </>,
+            )
+          : null}
         {status === "loading"
           ? stateBox(
               <>
@@ -2437,7 +2466,7 @@ export default function PlayerModal({
                     <rect x="2" y="14" width="20" height="7" rx="2" />
                   </svg>
                   <span className="hide-sm">
-                    {server === "loostream" ? lsSource || "Serveur" : providerOf(server)?.label() ?? "Serveur"}
+                    {server === "frembed" ? fbSource || "Serveur" : providerOf(server)?.label() ?? "Serveur"}
                   </span>
                 </button>
                 <div className={`popover-menu down${pop === "source" ? " open" : ""}`}>
@@ -2456,27 +2485,23 @@ export default function PlayerModal({
                       <span>{provider.label()}</span>
                     </button>
                   ))}
-                  {lsList.map((entry, index) => (
+                  {fbList.map((entry, index) => (
                     <button
                       key={entry.label}
                       type="button"
-                      className={`pop-option${server === "loostream" && lsPick === index ? " selected" : ""}`}
+                      title={sourceTooltip(entry)}
+                      className={`pop-option${server === "frembed" && fbPick === index ? " selected" : ""}`}
                       onClick={() => {
                         setNotice("");
                         setSourceFail(false);
-                        setLsPick(index);
-                        setServer("loostream");
+                        setFbPick(index);
+                        setServer("frembed");
                         setPop(null);
                       }}
                     >
                       <span>{entry.label}</span>
                     </button>
                   ))}
-                  {lsAvailable ? (
-                    <button type="button" className="pop-option" onClick={connectLooStream}>
-                      <span>{lsList.length ? "Adresse LooStream…" : "Connecter LooStream…"}</span>
-                    </button>
-                  ) : null}
                   {server === "vfstream" && vf.state === "ready" && vf.title ? (
                     <>
                       <div className="pop-divider" />

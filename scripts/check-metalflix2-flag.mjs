@@ -1,6 +1,6 @@
 /**
  * Vérifie les feature flags du registre : `VITE_METALFLIX2=0` retire
- * « MetalFlix-2 », `VITE_LOOSTREAM=0` retire « LooStream », sans casser les
+ * « MetalFlix-2 », `VITE_FREMBED=0` retire « Frembed », sans casser les
  * serveurs qui restent.
  *
  * `node scripts/check-metalflix2-flag.mjs`
@@ -43,38 +43,38 @@ const check = (ok, message) => {
 
 const on = await registry();
 check(
-  JSON.stringify(labels(on)) === JSON.stringify(["MetalFlix", "MetalFlix-2", "LooStream"]),
+  JSON.stringify(labels(on)) === JSON.stringify(["MetalFlix", "MetalFlix-2", "Frembed"]),
   `flags absents → ${JSON.stringify(labels(on))}`,
 );
 
 const offMf2 = await registry({ VITE_METALFLIX2: "0" });
 check(
-  JSON.stringify(labels(offMf2)) === JSON.stringify(["MetalFlix", "LooStream"]),
+  JSON.stringify(labels(offMf2)) === JSON.stringify(["MetalFlix", "Frembed"]),
   `VITE_METALFLIX2=0 → ${JSON.stringify(labels(offMf2))}`,
 );
 
-const offLs = await registry({ VITE_LOOSTREAM: "0" });
+const offLs = await registry({ VITE_FREMBED: "0" });
 check(
   JSON.stringify(labels(offLs)) === JSON.stringify(["MetalFlix", "MetalFlix-2"]),
-  `VITE_LOOSTREAM=0 → ${JSON.stringify(labels(offLs))}`,
+  `VITE_FREMBED=0 → ${JSON.stringify(labels(offLs))}`,
 );
 
 check(offMf2.METALFLIX2_ENABLED === false && on.METALFLIX2_ENABLED === true, "l'état du flag MetalFlix-2 est exposé");
-check(offLs.LOOSTREAM_ENABLED === false && on.LOOSTREAM_ENABLED === true, "l'état du flag LooStream est exposé");
+check(offLs.FREMBED_ENABLED === false && on.FREMBED_ENABLED === true, "l'état du flag Frembed est exposé");
 check(
   offMf2.nextServer("metalflix2", film) === "moviez",
   `serveur désactivé : bascule en dernier recours → ${offMf2.nextServer("metalflix2", film)}`,
 );
 check(
-  on.nextServer("metalflix2", film) === "loostream",
+  on.nextServer("metalflix2", film) === "frembed",
   `bascule automatique vers le serveur suivant → ${on.nextServer("metalflix2", film)}`,
 );
 check(
-  on.nextServer("loostream", film) === "moviez",
-  `dernier serveur → retour au premier (${on.nextServer("loostream", film)})`,
+  on.nextServer("frembed", film) === "moviez",
+  `dernier serveur → retour au premier (${on.nextServer("frembed", film)})`,
 );
 check(
-  on.SERVERS.map((provider) => provider.label()).join("|") === "MetalFlix|MetalFlix-2|LooStream",
+  on.SERVERS.map((provider) => provider.label()).join("|") === "MetalFlix|MetalFlix-2|Frembed",
   `ordre conservé → ${on.SERVERS.map((provider) => provider.label()).join(" > ")}`,
 );
 
