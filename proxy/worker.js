@@ -9,6 +9,8 @@
  * CORS, no ads, and the catalogue itself is untouched.
  */
 
+import { clearMetalflix3Cache, resolveMetalflix3 } from "../src/resolvers/metalflix3.ts";
+
 const ORIGIN = "https://api.moviez.ac";
 const AD_HOST =
   /(onetag|fozekikikiminu|pla\.uqload\.vc|plausible|doubleclick|googlesyndication|adservice|popads|propellerads|adnxs|criteo|exoclick|juicyads)/i;
@@ -240,6 +242,124 @@ async function playerPage(url) {
   return new Response(offlinePage(status), {
     headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" },
   });
+}
+
+/** Paramètres communs à la route 302 et au relais de lecture. */
+function metalflix3Input(url) {
+  const params = url.searchParams;
+  const year = Number.parseInt(params.get("year") || "", 10);
+  const tmdbId = Number.parseInt(params.get("tmdbId") || "", 10);
+  return {
+    slug: params.get("slug") || "",
+    title: params.get("title") || "",
+    originalTitle: params.get("originalTitle") || "",
+    year: Number.isFinite(year) ? year : null,
+    tmdbId: Number.isFinite(tmdbId) ? tmdbId : null,
+  };
+}
+
+/**
+ * MetalFlix-3 : flux MP4 progressif de miaw.tv.
+ *
+ * Le site est statique (GitHub Pages) et miaw ne laisse pas une page étrangère
+ * lire sa fiche : ce Worker fait la résolution côté serveur, puis renvoie un
+ * simple 302 vers l'URL signée, pour un client d'API.
+ *
+ * La page, elle, passe par `/media` : le CDN du pool refuse le référent du
+ * site, et une 302 seule serait bloquée par le navigateur.
+ *
+ * Un échec est un 502 JSON : le lecteur affiche son message et propose le
+ * serveur suivant, jamais une page blanche.
+ */
+async function metalflix3(url) {
+  const result = await resolveMetalflix3(metalflix3Input(url));
+
+  if (!result.ok) {
+    return json(
+      { error: result.detail || "Flux indisponible", triedNodes: result.triedNodes, scraped: result.scraped },
+      502,
+      { "cache-control": "no-store" },
+    );
+  }
+
+  return new Response(null, {
+    status: 302,
+    headers: {
+      location: result.url,
+      "cache-control": "no-store",
+      "access-control-allow-origin": "*",
+    },
+  });
+}
+
+/**
+ * MetalFlix-3, lecture dans la page.
+ *
+ * La 302 ci-dessus ne suffit pas dans un navigateur : le CDN du pool refuse
+ * (403, page HTML) tout référent qui n'est pas miaw.tv, et le navigateur envoie
+ * celui de GitHub Pages. Ce relais redemande le fichier avec le bon référent et
+ * renvoie les octets demandés, `Range` compris. Le corps est transmis en flux :
+ * rien n'est téléchargé en entier ni gardé côté Worker.
+ */
+async function metalflix3Media(url, request) {
+  const input = metalflix3Input(url);
+
+  const pull = async (target) =>
+    fetch(target, {
+      redirect: "follow",
+      headers: {
+        referer: "https://miaw.tv/",
+        "user-agent":
+          "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36",
+        ...(request.headers.get("range") ? { range: request.headers.get("range") } : {}),
+      },
+    });
+
+  let result = await resolveMetalflix3(input);
+  const fail = (detail) =>
+    json({ error: detail, triedNodes: result.triedNodes, scraped: result.scraped }, 502, {
+      "cache-control": "no-store",
+    });
+  if (!result.ok) return fail(result.detail);
+
+  let upstream;
+  try {
+    upstream = await pull(result.url);
+  } catch {
+    return fail("Le fichier n'a pas répondu");
+  }
+  // Une signature peut expirer pendant les 20 minutes du cache : une seule
+  // nouvelle résolution, puis on rejoue la même requête Range.
+  if ([401, 403, 404, 410].includes(upstream.status)) {
+    await upstream.body?.cancel();
+    clearMetalflix3Cache();
+    result = await resolveMetalflix3(input);
+    if (!result.ok) return fail(result.detail);
+    try {
+      upstream = await pull(result.url);
+    } catch {
+      return fail("Le fichier n'a pas répondu");
+    }
+  }
+
+  const type = upstream.headers.get("content-type") || "";
+  if ((upstream.status !== 200 && upstream.status !== 206) || /text\/html/i.test(type)) {
+    await upstream.body?.cancel();
+    return fail("Le fichier refuse la lecture");
+  }
+
+  const headers = {
+    "content-type": type || "video/mp4",
+    "cache-control": "no-store",
+    "accept-ranges": upstream.headers.get("accept-ranges") || "bytes",
+    "access-control-allow-origin": "*",
+  };
+  for (const name of ["content-length", "content-range", "etag", "last-modified"]) {
+    const value = upstream.headers.get(name);
+    if (value) headers[name] = value;
+  }
+
+  return new Response(upstream.body, { status: upstream.status, headers });
 }
 
 /** The page posts its token here; Moviez only answers its own origin. */
@@ -706,6 +826,8 @@ if (path.startsWith("/p/")) return playerPage(url);
     if (path === "/as/info") return asInfo(url);
     if (path.startsWith("/as/p/")) return asPlayer(url);
     if (path === "/as/hls") return asMedia(url, request);
+    if (path === "/api/stream/metalflix3/media") return metalflix3Media(url, request);
+    if (path === "/api/stream/metalflix3") return metalflix3(url);
     if (path === "/api/v2/stream") return stream(request);
     if (path === "/mz") return moviezSource(url);
     if (path === "/hls") return hls(url, request);

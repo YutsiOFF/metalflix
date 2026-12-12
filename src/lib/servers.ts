@@ -6,8 +6,9 @@
  * les autres serveurs.
  */
 import { health, resolveFilm, type PlaybackFilm, type ProviderHealth, type Resolution } from "./metalflix2";
+import { PLAYER_PROXY } from "./moviez";
 
-export type ServerId = "moviez" | "vfstream" | "metalflix2";
+export type ServerId = "moviez" | "vfstream" | "metalflix2" | "metalflix3";
 
 export interface ServerFilm extends PlaybackFilm {
   type: "movie" | "series";
@@ -33,6 +34,12 @@ export interface PlaybackProvider {
 const ENV = (import.meta.env ?? {}) as Record<string, string | undefined>;
 export const METALFLIX2_ENABLED = (ENV.VITE_METALFLIX2 ?? "1") !== "0";
 
+/**
+ * Feature flag de MetalFlix-3 : `VITE_METALFLIX3=0` le retire du sélecteur.
+ * Sans relais, la route n'existe pas : le serveur disparaît aussi.
+ */
+export const METALFLIX3_ENABLED = (ENV.VITE_METALFLIX3 ?? "1") !== "0" && Boolean(PLAYER_PROXY);
+
 const moviezProvider: PlaybackProvider = {
   id: () => "moviez",
   label: () => "MetalFlix",
@@ -51,8 +58,19 @@ const metalflix2Provider: PlaybackProvider = {
   health,
 };
 
-/** Ordre du sélecteur : MetalFlix, puis MetalFlix-2. */
-export const SERVERS: PlaybackProvider[] = [moviezProvider, metalflix2Provider];
+/**
+ * MetalFlix-3 — MP4 progressif de miaw.tv. La résolution se fait dans le
+ * Worker (`/api/stream/metalflix3`) : la page ne connaît que la route.
+ */
+const metalflix3Provider: PlaybackProvider = {
+  id: () => "metalflix3",
+  label: () => "MetalFlix - 3",
+  enabled: () => METALFLIX3_ENABLED,
+  supports: (film) => film.type === "movie" && !film.anime,
+};
+
+/** Ordre du sélecteur : MetalFlix, MetalFlix-2, puis MetalFlix-3. */
+export const SERVERS: PlaybackProvider[] = [moviezProvider, metalflix2Provider, metalflix3Provider];
 
 export function providerOf(id: ServerId): PlaybackProvider {
   return SERVERS.find((provider) => provider.id() === id) ?? moviezProvider;

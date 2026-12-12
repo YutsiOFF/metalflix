@@ -188,6 +188,8 @@ export default function PlayerModal({
   });
   /** Le film est-il seulement dans la base Zagziv ? (index monté à la demande) */
   const [mf2Support, setMf2Support] = useState(false);
+  /** Une seule bascule automatique par film pour MetalFlix-3. */
+  const mf3Fallback = useRef("");
   /** Relance explicite : re-résout en ignorant le cache. */
   const [mf2Force, setMf2Force] = useState(0);
   /** Une seule bascule automatique par film, pour ne jamais boucler. */
@@ -221,10 +223,28 @@ export default function PlayerModal({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [server, mf2, mf2Fail]);
 
-  /** Le flux actif : Moviez, ou la playlist résolue de MetalFlix-2. */
+  /**
+   * MetalFlix-3 : le Worker résout miaw et relaie le MP4. Le navigateur ne peut
+   * pas suivre la 302 seule : le CDN du pool refuse le référent du site.
+   */
+  const mf3Stream = useMemo<MoviezStream | null>(() => {
+    if (server !== "metalflix3" || !PLAYER_PROXY) return null;
+    const params = new URLSearchParams({
+      title: subject.title,
+      year: subject.year ? String(subject.year) : "",
+      tmdbId: String(subject.id),
+    });
+    return {
+      hls: `${PLAYER_PROXY}/api/stream/metalflix3/media?${params.toString()}`,
+      duration: null,
+      kind: "file",
+    };
+  }, [server, subject.id, subject.title, subject.year]);
+
+  /** Le flux actif : Moviez, la playlist MetalFlix-2, ou le MP4 MetalFlix-3. */
   const stream = useMemo(
-    () => (server === "metalflix2" ? mf2Stream : source),
-    [server, mf2Stream, source],
+    () => (server === "metalflix2" ? mf2Stream : server === "metalflix3" ? mf3Stream : source),
+    [server, mf2Stream, mf3Stream, source],
   );
   const [sourceFail, setSourceFail] = useState(false);
   // True when the failure is not an outage: the source holds no file (yet).
@@ -409,6 +429,34 @@ export default function PlayerModal({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [server, subject.id, mf2Force]);
 
+  /**
+   * MetalFlix-3 : un échec de lecture ne laisse pas la page muette. Même
+   * comportement que MetalFlix-2 : message, puis bascule sur le serveur suivant,
+   * une seule fois par film.
+   */
+  const failMetalflix3 = (detail: string) => {
+    const key = `${subject.id}`;
+    if (mf3Fallback.current === key) return;
+    mf3Fallback.current = key;
+    const next = nextServer("metalflix3", {
+      id: subject.id,
+      type: subject.type,
+      title: subject.title,
+      year: subject.year,
+      poster: subject.poster,
+      anime: subject.anime,
+    });
+    setNotice(`MetalFlix - 3 : ${detail} — bascule sur ${providerOf(next).label()}.`);
+    setServer(next);
+  };
+
+  // Un choix manuel de MetalFlix-3 (autre film, ou retour sur ce serveur) rend
+  // une nouvelle bascule disponible : sans ça, un deuxième essai échoué
+  // resterait bloqué sans message.
+  useEffect(() => {
+    mf3Fallback.current = "";
+  }, [subject.id, server]);
+
   // Changer de serveur coupe la lecture Moviez : le flux ne continue pas à
   // charger derrière le cadre VFStream.
   useEffect(() => {
@@ -519,7 +567,11 @@ export default function PlayerModal({
       ? vf.state === "ready"
       : server === "metalflix2"
         ? mf2.state === "ready"
-        : status === "ready";
+        : server === "metalflix3"
+          ? // La vidéo compte comme lancée seulement quand elle a des métadonnées :
+            // sinon l'historique enregistre un film avant même le premier octet.
+            Boolean(mf3Stream) && play.duration > 0
+          : status === "ready";
 
   
   useEffect(() => {
@@ -638,9 +690,11 @@ export default function PlayerModal({
    * reel; the Worker asks with Moviez's headers and adds open CORS.
    */
   const castUrl = stream
-    ? PLAYER_PROXY
-      ? `${PLAYER_PROXY}/hls?u=${encodeURIComponent(stream.hls)}`
-      : stream.hls
+    ? server === "metalflix3"
+      ? stream.hls
+      : PLAYER_PROXY
+        ? `${PLAYER_PROXY}/hls?u=${encodeURIComponent(stream.hls)}`
+        : stream.hls
     : "";
 
   // AirPlay (Safari): when the picture leaves for an Apple TV, swap the element
@@ -682,6 +736,12 @@ export default function PlayerModal({
     const reviveOnce = () => {
       if (dead) return;
       dead = true;
+      // MetalFlix-3 : un MP4 mort ne se répare pas en redemandant la route ;
+      // message et bascule, comme MetalFlix-2.
+      if (serverRef.current === "metalflix3") {
+        failMetalflix3("flux indisponible");
+        return;
+      }
       // MetalFlix-2 : la playlist ne se régénère pas comme celle de Moviez ; si
       // elle ne passe pas, l'iframe du moteur reprend la main.
       if (serverRef.current === "metalflix2") {
@@ -1684,6 +1744,7 @@ export default function PlayerModal({
   const frameMode =
     (status === "ready" && reachable !== false && isSama) ||
     Boolean(vfSrc) ||
+    Boolean(mf3Stream) ||
     (server === "metalflix2" && mf2.state === "ready" && Boolean(mf2.result) && !stream);
 
   const qualityLabel = level >= 0 && levels[level] ? `${levels[level]}p` : height ? `${height}p` : "Auto";
