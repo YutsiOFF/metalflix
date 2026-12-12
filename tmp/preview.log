@@ -1,5 +1,0 @@
-npm warn invalid config allow-git=true set in C:\Users\kylli\.npmrc
-npm warn invalid config Must be one of: all, none, root
-npm notice run metalflix@1.0.0 npx
-npm notice run vite preview --host 127.0.0.1 --port 5201
-  [32m➜[39m  [1mLocal[22m:   [36mhttp://127.0.0.1:[1m5201[22m/[39m

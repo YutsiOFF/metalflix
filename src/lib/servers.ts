@@ -5,12 +5,9 @@
  * exact et leur disponibilité. Ajouter une source ne touche ni PlayerModal ni
  * les autres serveurs.
  */
-import { FREMBED_ENABLED } from "./frembed";
 import { health, resolveFilm, type PlaybackFilm, type ProviderHealth, type Resolution } from "./metalflix2";
 
-export { FREMBED_ENABLED };
-
-export type ServerId = "moviez" | "vfstream" | "metalflix2" | "frembed";
+export type ServerId = "moviez" | "vfstream" | "metalflix2";
 
 export interface ServerFilm extends PlaybackFilm {
   type: "movie" | "series";
@@ -54,21 +51,8 @@ const metalflix2Provider: PlaybackProvider = {
   health,
 };
 
-/**
- * Frembed : catalogue tiers, lu dans notre cadre. Ses serveurs s'affichent
- * numérotés (MetalFlix-3 … MetalFlix-12) dans le sélecteur ; le provider
- * lui-même ne s'y montre pas. `VITE_FREMBED=0` le retire.
- */
-const frembedProvider: PlaybackProvider = {
-  id: () => "frembed",
-  label: () => "Frembed",
-  enabled: () => FREMBED_ENABLED,
-  // Le catalogue tiers et notre cadre sont faits pour les films.
-  supports: (film) => film.type === "movie" && !film.anime,
-};
-
-/** Ordre du sélecteur : MetalFlix, MetalFlix-2, puis Frembed. */
-export const SERVERS: PlaybackProvider[] = [moviezProvider, metalflix2Provider, frembedProvider];
+/** Ordre du sélecteur : MetalFlix, puis MetalFlix-2. */
+export const SERVERS: PlaybackProvider[] = [moviezProvider, metalflix2Provider];
 
 export function providerOf(id: ServerId): PlaybackProvider {
   return SERVERS.find((provider) => provider.id() === id) ?? moviezProvider;

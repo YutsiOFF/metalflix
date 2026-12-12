@@ -12,7 +12,7 @@ export const API_BASE = "https://api.moviez.ac";
  */
 /**
  * Adresse du relais déployé. C'est le Worker `metalflix-player` du compte
- * Cloudflare : il porte les routes de lecture et la liste des serveurs Frembed.
+ * Cloudflare : il porte les routes de lecture du site.
  * Le domaine `freebuff.page` servait une copie plus ancienne, sans ces routes.
  */
 export const PLAYER_PROXY =

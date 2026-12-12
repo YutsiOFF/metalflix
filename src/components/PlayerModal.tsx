@@ -25,13 +25,6 @@ import {
   type MoviezStream,
 } from "../lib/moviez";
 import {
-  fetchSources as fetchFrembedSources,
-  relayReady,
-  resolveStream as resolveFrembedStream,
-  sourceTooltip,
-  type FrembedSource,
-} from "../lib/frembed";
-import {
   castReady,
   castStream,
   isCasting,
@@ -205,18 +198,6 @@ export default function PlayerModal({
   const [notice, setNotice] = useState("");
   /** La playlist MetalFlix-2 n'a pas pu être lue : l'iframe du moteur reprend. */
   const [mf2Fail, setMf2Fail] = useState(false);
-  /** Sources Frembed du titre (MetalFlix-3 … MetalFlix-12). */
-  const [fbList, setFbList] = useState<FrembedSource[]>([]);
-  const [fbPick, setFbPick] = useState(0);
-  /** Titre de la liste affichée : une liste appartient toujours à un seul titre. */
-  const fbFilm = useRef<number | null>(null);
-  /** Relais en ligne : sans notre page lecteur, le cadre resterait vide. */
-  const [fbRelay, setFbRelay] = useState<"idle" | "ok" | "down">("idle");
-  /** Le fichier de la source Frembed : il se lit dans NOTRE lecteur. */
-  const [fbStream, setFbStream] = useState<{ state: "idle" | "loading" | "ready" | "failed"; stream: MoviezStream | null }>({
-    state: "idle",
-    stream: null,
-  });
 
 
   /**
@@ -240,57 +221,10 @@ export default function PlayerModal({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [server, mf2, mf2Fail]);
 
-  /**
-   * Frembed : chaque serveur ouvre son lecteur dans notre cadre, avec
-   * l'emplacement (Doodstream, Voe, Uqload…) déjà choisi.
-   */
-  const fbFrame = useMemo<string>(() => {
-    if (server !== "frembed") return "";
-    return fbList[fbPick]?.frame ?? "";
-  }, [server, fbList, fbPick]);
-
-  useEffect(() => {
-    if (server !== "frembed") return;
-    let alive = true;
-    setFbRelay("idle");
-    void relayReady().then((ok) => {
-      if (alive) setFbRelay(ok ? "ok" : "down");
-    });
-    return () => {
-      alive = false;
-    };
-  }, [server]);
-
-  /**
-   * Frembed : le relais extrait le fichier de la page de l'hébergeur, puis notre
-   * lecteur le joue — même surface, mêmes contrôles que MetalFlix.
-   */
-  useEffect(() => {
-    if (server !== "frembed") return;
-    const entry = fbList[fbPick];
-    if (!entry) return;
-    let alive = true;
-    setFbStream({ state: "loading", stream: null });
-    setSourceFail(false);
-    void resolveFrembedStream(entry)
-      .then((file) => {
-        if (!alive) return;
-        const relay = `${PLAYER_PROXY}/as/hls?u=${encodeURIComponent(file.url)}&r=${encodeURIComponent(file.referer)}`;
-        setFbStream({ state: "ready", stream: { hls: relay, duration: null, kind: file.kind === "hls" ? "hls" : "file" } });
-      })
-      .catch(() => {
-        if (alive) setFbStream({ state: "failed", stream: null });
-      });
-    return () => {
-      alive = false;
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [server, fbList, fbPick]);
-
-  /** Le flux actif : Moviez, MetalFlix-2, ou le fichier Frembed dans notre lecteur. */
+  /** Le flux actif : Moviez, ou la playlist résolue de MetalFlix-2. */
   const stream = useMemo(
-    () => (server === "metalflix2" ? mf2Stream : server === "frembed" ? fbStream.stream : source),
-    [server, mf2Stream, source, fbStream.stream],
+    () => (server === "metalflix2" ? mf2Stream : source),
+    [server, mf2Stream, source],
   );
   const [sourceFail, setSourceFail] = useState(false);
   // True when the failure is not an outage: the source holds no file (yet).
@@ -580,46 +514,12 @@ export default function PlayerModal({
     };
   }, [isSama, subject.id, subject.title, subject.type]);
 
-  // Une lecture VFStream compte aussi, même quand Moviez ne sert pas le titre.
-  // Les sources du titre sont lues une fois, puis gardées pour le sélecteur.
-  useEffect(() => {
-    if (subject.type !== "movie" || subject.anime) {
-      setFbList([]);
-      fbFilm.current = null;
-      return;
-    }
-    if (fbFilm.current !== subject.id) {
-      fbFilm.current = subject.id;
-      setFbList([]);
-      setFbPick(0);
-    }
-    let alive = true;
-    void fetchFrembedSources({ id: subject.id })
-      .then((list) => {
-        if (!alive) return;
-        setFbList(list);
-        setFbPick((value) => (value < list.length ? value : 0));
-      })
-      // Une panne passagère ne doit pas vider la liste : on garde celle du titre.
-      // Mais un relais qui ignore ces routes, lui, se voit tout de suite.
-      .catch(() => {
-        if (alive) setNotice("Serveurs MetalFlix-3+ indisponibles : le relais doit être redéployé.");
-      });
-    return () => {
-      alive = false;
-    };
-  }, [subject.id, subject.type, subject.anime]);
-
-  const fbSource = fbList[fbPick]?.label ?? "";
-
   const playing =
     server === "vfstream"
       ? vf.state === "ready"
       : server === "metalflix2"
         ? mf2.state === "ready"
-        : server === "frembed"
-          ? Boolean(fbStream.stream) || fbFrame
-          : status === "ready";
+        : status === "ready";
 
   
   useEffect(() => {
@@ -786,12 +686,6 @@ export default function PlayerModal({
       // elle ne passe pas, l'iframe du moteur reprend la main.
       if (serverRef.current === "metalflix2") {
         setMf2Fail(true);
-        return;
-      }
-      // LooStream : le jeton est frais à chaque résolution ; une source morte
-      // ne se répare pas. On propose la suivante.
-      if (serverRef.current === "frembed") {
-        setSourceFail(true);
         return;
       }
       revive();
@@ -1790,7 +1684,6 @@ export default function PlayerModal({
   const frameMode =
     (status === "ready" && reachable !== false && isSama) ||
     Boolean(vfSrc) ||
-    (Boolean(fbFrame) && fbRelay !== "down" && fbStream.state === "failed") ||
     (server === "metalflix2" && mf2.state === "ready" && Boolean(mf2.result) && !stream);
 
   const qualityLabel = level >= 0 && levels[level] ? `${levels[level]}p` : height ? `${height}p` : "Auto";
@@ -2032,10 +1925,8 @@ export default function PlayerModal({
         )
       : [];
 
-  // Frembed ne s'affiche pas sous son nom : ses sources numérotées prennent
-  // sa place dans la liste des serveurs.
-  const serverChoices = serverOptions.filter((provider) => provider.id() !== "frembed");
-  const serverMenuSize = serverChoices.length + (fbList.length ? 1 : 0);
+  const serverChoices = serverOptions;
+  const serverMenuSize = serverChoices.length;
 
   const hudHidden = ownVideo && !awake && play.playing && !pop && !drawer && !upVisible;
   const pauseVisible =
@@ -2169,79 +2060,7 @@ export default function PlayerModal({
           />
         ) : null}
 
-        {server === "frembed" && fbFrame && fbRelay !== "down" && fbStream.state === "failed" ? (
-          <iframe
-            key={fbFrame}
-            ref={frameRef}
-            className="mfp-frame"
-            src={fbFrame}
-            title={`Lecteur ${fbSource || "Frembed"} — ${subject.title}`}
-            allow="autoplay; fullscreen; encrypted-media; picture-in-picture"
-            allowFullScreen
-            referrerPolicy="origin"
-          />
-        ) : null}
-
-        {server === "frembed" && sourceFail ? (
-          stateBox(
-            <>
-              <h3>{fbSource || "Cette source"} ne répond pas</h3>
-              <p>Le flux n&apos;a pas démarré. Passe à la source suivante.</p>
-              <div className="mfp-state-actions">
-                {pill(
-                  "Source suivante",
-                  () => {
-                    setSourceFail(false);
-                    setFbPick((value) => Math.min(value + 1, Math.max(0, fbList.length - 1)));
-                  },
-                  true,
-                )}
-                {pill("Revenir à MetalFlix", () => setServer("moviez"))}
-              </div>
-            </>,
-          )
-        ) : null}
-
         {/* États : chargement, indisponible, erreurs — mêmes actions qu'avant. */}
-        {server === "frembed" && fbStream.state === "loading"
-          ? stateBox(
-              <>
-                <div className="mfp-spin" aria-hidden="true" />
-                <p>Recherche du flux…</p>
-              </>,
-            )
-          : null}
-        {server === "frembed" && fbStream.state === "failed" && !fbFrame
-          ? stateBox(
-              <>
-                <h3>{fbSource || "Cette source"} ne répond pas</h3>
-                <p>Le relais n&apos;a pas trouvé de fichier sur cet hébergeur.</p>
-                <div className="mfp-state-actions">
-                  {pill(
-                    "Source suivante",
-                    () => setFbPick((value) => Math.min(value + 1, Math.max(0, fbList.length - 1))),
-                    true,
-                  )}
-                  {pill("Revenir à MetalFlix", () => setServer("moviez"))}
-                </div>
-              </>,
-            )
-          : null}
-        {server === "frembed" && fbRelay === "down" && fbStream.state === "failed"
-          ? stateBox(
-              <>
-                <h3>Le relais n&apos;est pas à jour</h3>
-                <p>
-                  La page lecteur n&apos;existe pas encore en ligne. Lance <strong>proxy\deployer.cmd</strong>, puis
-                  rouvre la lecture.
-                </p>
-                <div className="mfp-state-actions">
-                  {pill("Réessayer", () => setFbRelay("idle"), true)}
-                  {pill("Revenir à MetalFlix", () => setServer("moviez"))}
-                </div>
-              </>,
-            )
-          : null}
         {status === "loading" && !frameMode
           ? stateBox(
               <>
@@ -2500,9 +2319,7 @@ export default function PlayerModal({
                     <rect x="2" y="3" width="20" height="7" rx="2" />
                     <rect x="2" y="14" width="20" height="7" rx="2" />
                   </svg>
-                  <span className="hide-sm">
-                    {server === "frembed" ? fbSource || "Serveur" : providerOf(server)?.label() ?? "Serveur"}
-                  </span>
+                  <span className="hide-sm">{providerOf(server)?.label() ?? "Serveur"}</span>
                 </button>
                 <div className={`popover-menu down${pop === "source" ? " open" : ""}`}>
                   <div className="pop-title">Serveur</div>
@@ -2518,23 +2335,6 @@ export default function PlayerModal({
                       }}
                     >
                       <span>{provider.label()}</span>
-                    </button>
-                  ))}
-                  {fbList.map((entry, index) => (
-                    <button
-                      key={entry.label}
-                      type="button"
-                      title={sourceTooltip(entry)}
-                      className={`pop-option${server === "frembed" && fbPick === index ? " selected" : ""}`}
-                      onClick={() => {
-                        setNotice("");
-                        setSourceFail(false);
-                        setFbPick(index);
-                        setServer("frembed");
-                        setPop(null);
-                      }}
-                    >
-                      <span>{entry.label}</span>
                     </button>
                   ))}
                   {server === "vfstream" && vf.state === "ready" && vf.title ? (

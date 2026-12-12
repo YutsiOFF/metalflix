@@ -1,7 +1,6 @@
 /**
  * Vérifie les feature flags du registre : `VITE_METALFLIX2=0` retire
- * « MetalFlix-2 », `VITE_FREMBED=0` retire « Frembed », sans casser les
- * serveurs qui restent.
+ * « MetalFlix-2 », sans casser les serveurs qui restent.
  *
  * `node scripts/check-metalflix2-flag.mjs`
  */
@@ -43,38 +42,31 @@ const check = (ok, message) => {
 
 const on = await registry();
 check(
-  JSON.stringify(labels(on)) === JSON.stringify(["MetalFlix", "MetalFlix-2", "Frembed"]),
+  JSON.stringify(labels(on)) === JSON.stringify(["MetalFlix", "MetalFlix-2"]),
   `flags absents → ${JSON.stringify(labels(on))}`,
 );
 
 const offMf2 = await registry({ VITE_METALFLIX2: "0" });
 check(
-  JSON.stringify(labels(offMf2)) === JSON.stringify(["MetalFlix", "Frembed"]),
+  JSON.stringify(labels(offMf2)) === JSON.stringify(["MetalFlix"]),
   `VITE_METALFLIX2=0 → ${JSON.stringify(labels(offMf2))}`,
 );
 
-const offLs = await registry({ VITE_FREMBED: "0" });
-check(
-  JSON.stringify(labels(offLs)) === JSON.stringify(["MetalFlix", "MetalFlix-2"]),
-  `VITE_FREMBED=0 → ${JSON.stringify(labels(offLs))}`,
-);
-
 check(offMf2.METALFLIX2_ENABLED === false && on.METALFLIX2_ENABLED === true, "l'état du flag MetalFlix-2 est exposé");
-check(offLs.FREMBED_ENABLED === false && on.FREMBED_ENABLED === true, "l'état du flag Frembed est exposé");
 check(
   offMf2.nextServer("metalflix2", film) === "moviez",
   `serveur désactivé : bascule en dernier recours → ${offMf2.nextServer("metalflix2", film)}`,
 );
 check(
-  on.nextServer("metalflix2", film) === "frembed",
+  on.nextServer("metalflix2", film) === "moviez",
   `bascule automatique vers le serveur suivant → ${on.nextServer("metalflix2", film)}`,
 );
 check(
-  on.nextServer("frembed", film) === "moviez",
-  `dernier serveur → retour au premier (${on.nextServer("frembed", film)})`,
+  on.nextServer("moviez", film) === "metalflix2",
+  `premier serveur → le suivant (${on.nextServer("moviez", film)})`,
 );
 check(
-  on.SERVERS.map((provider) => provider.label()).join("|") === "MetalFlix|MetalFlix-2|Frembed",
+  on.SERVERS.map((provider) => provider.label()).join("|") === "MetalFlix|MetalFlix-2",
   `ordre conservé → ${on.SERVERS.map((provider) => provider.label()).join(" > ")}`,
 );
 
