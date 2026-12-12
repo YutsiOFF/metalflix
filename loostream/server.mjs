@@ -231,9 +231,17 @@ const server = createServer(async (req, res) => {
       "access-control-allow-headers": "range, content-type",
       "access-control-expose-headers": "content-length, content-range, accept-ranges",
       "access-control-max-age": "86400",
+      // Une page publique (github.io) appelle ce service local : le navigateur
+      // exige cet accord pour joindre le réseau privé.
+      "access-control-allow-private-network": "true",
+      "private-network-access": "true",
     });
     return res.end();
   }
+
+  // Toutes les réponses sont lisibles depuis une autre origine.
+  res.setHeader("access-control-allow-origin", "*");
+  res.setHeader("access-control-allow-private-network", "true");
 
   try {
     if (route.name === "health") {
