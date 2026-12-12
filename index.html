@@ -544,55 +544,106 @@
   </div>
 
   <!-- ============================================================
-       DETAIL & SAGA & PLAYER MODAL
+       MIAW-STYLE MEDIA FICHE & WATCH PLAYER VIEW
        ============================================================ -->
   <div class="modal-backdrop" id="detail-modal-backdrop" role="dialog" aria-modal="true" aria-label="Détails">
+    <div class="detail-ambient-bg" aria-hidden="true">
+      <img id="detail-ambient-img" src="" alt="" />
+    </div>
+
     <div class="detail-modal" id="detail-modal">
-      <button class="modal-close-btn" id="close-modal-btn" type="button" aria-label="Fermer">
-        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
-      </button>
-      <div class="modal-hero" id="modal-hero">
-        <img id="modal-backdrop-img" src="" alt="" />
-        <div class="modal-hero-grad"></div>
-        <div class="modal-hero-title-wrap">
-          <div class="hero-badges" id="modal-badges" style="margin-bottom:8px;"></div>
-          <div id="modal-title-slot">
-            <h2 class="modal-hero-title" id="modal-title">Titre</h2>
+      <!-- MODE 1 : FICHE MEDIA (STYLE MIAW.TV) -->
+      <div id="fiche-view">
+        <div class="fiche-topbar">
+          <div style="display:flex;align-items:center;gap:10px;">
+            <button class="miaw-pill-btn" id="fiche-back-btn" type="button">← Retour</button>
+            <span class="badge-chip" id="fiche-type-chip">SÉRIE</span>
           </div>
-          <div class="hero-actions" id="modal-actions"></div>
+          <button class="modal-close-btn" id="close-modal-btn" type="button" aria-label="Fermer">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+          </button>
+        </div>
+
+        <div class="modal-hero" id="modal-hero">
+          <img id="modal-backdrop-img" src="" alt="" />
+          <div class="modal-hero-grad"></div>
+          <div class="modal-hero-title-wrap">
+            <div class="hero-badges" id="modal-badges" style="margin-bottom:10px;"></div>
+            <div id="modal-title-slot">
+              <h2 class="modal-hero-title" id="modal-title">Titre</h2>
+            </div>
+            <div class="hero-meta" id="modal-meta" style="margin-bottom:14px;"></div>
+            <p class="fiche-overview-hero" id="modal-overview"></p>
+            <div class="hero-actions" id="modal-actions"></div>
+          </div>
+        </div>
+
+        <div class="modal-body" id="modal-body">
+          <div id="modal-extra-section"></div>
+          <div id="fiche-cast-section"></div>
+          <div class="modal-info-grid">
+            <div>
+              <h3 class="fiche-section-title" style="margin-bottom:10px;">À propos & Synopsis</h3>
+              <p class="modal-overview" id="modal-overview-full"></p>
+            </div>
+            <div class="modal-specs" id="modal-specs"></div>
+          </div>
+          <div id="fiche-videos-section"></div>
+          <div id="fiche-similar-section"></div>
         </div>
       </div>
 
-      <div class="modal-body" id="modal-body">
-        <!-- Interactive Senpai-Stream + Netflix Player -->
-        <div class="player-panel" id="player-panel">
-          <div class="player-servers-bar">
-            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-              <span style="font-size:0.78rem;color:var(--text-secondary);font-weight:700;">LECTEURS :</span>
-              <button class="server-btn active" data-srv="trailer">Bande-annonce YouTube</button>
-              <button class="server-btn" data-srv="vf">Lecteur 1 (VF HD)</button>
-              <button class="server-btn" data-srv="vostfr">Lecteur 2 (VOSTFR)</button>
+      <!-- MODE 2 : LECTURE / WATCH VIEW (SERVEURS EN BAS + SIDEBAR EPISODES) -->
+      <div id="watch-view">
+        <div class="watch-shell">
+          <div class="watch-topbar">
+            <div class="watch-topbar-left">
+              <button class="miaw-pill-btn" id="watch-back-fiche-btn" type="button">← Retour à la fiche</button>
+              <div class="watch-title-inline">
+                <span class="watch-top-title" id="watch-top-title">Titre</span>
+                <span class="watch-top-sub" id="watch-top-sub"></span>
+              </div>
             </div>
-            <button class="server-btn" id="close-player-btn" type="button">Fermer lecteur</button>
+            <button class="miaw-pill-btn light" id="watch-next-btn" type="button" style="display:none;">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M5 4l10 8-10 8V4zm12 0h2v16h-2V4z"/></svg>
+              <span id="watch-next-label">Suivant</span>
+            </button>
           </div>
-          <div class="player-screen" id="player-screen"></div>
-          <div class="player-controls-sim">
-            <span style="font-size:0.82rem;color:var(--text-secondary);font-weight:600;">Progression (sauvegardée) :</span>
-            <input type="range" min="1" max="100" value="25" class="progress-slider" id="player-progress-slider" />
-            <span id="player-progress-label" style="font-size:0.84rem;font-weight:700;min-width:44px;">25%</span>
-            <button class="filter-pill" id="player-mark-done-btn" type="button" style="padding:6px 12px;font-size:0.78rem;">✓ Marquer comme vu</button>
+
+          <div class="watch-grid" id="watch-grid">
+            <div class="watch-main">
+              <div class="watch-player-frame">
+                <div class="player-screen" id="player-screen"></div>
+              </div>
+
+              <!-- SERVEURS PROPOSES EN BAS DU PLAYER -->
+              <div class="watch-below-panel" id="player-panel">
+                <div class="watch-servers-row" id="watch-servers-row"></div>
+
+                <div class="watch-meta-footer">
+                  <div class="watch-end-time" id="watch-end-time">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
+                    <span id="watch-end-time-text">Calcul de la fin…</span>
+                  </div>
+                  <div style="display:flex;align-items:center;gap:10px;">
+                    <span id="player-progress-label" style="font-size:0.78rem;color:var(--text-secondary);font-weight:700;">18%</span>
+                    <button class="miaw-pill-btn" id="player-mark-done-btn" type="button" style="padding:5px 12px;font-size:0.76rem;">✓ Marquer comme vu</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <aside class="watch-sidebar" id="watch-sidebar">
+              <div class="watch-sidebar-card">
+                <div class="watch-sidebar-head">
+                  <div class="watch-sidebar-title" id="watch-sidebar-title">Épisodes</div>
+                  <div class="watch-season-pills" id="watch-season-pills"></div>
+                </div>
+                <div class="watch-ep-list" id="watch-episodes-list"></div>
+              </div>
+            </aside>
           </div>
         </div>
-
-        <div class="modal-info-grid">
-          <div>
-            <div class="hero-meta" id="modal-meta"></div>
-            <p class="modal-overview" id="modal-overview"></p>
-          </div>
-          <div class="modal-specs" id="modal-specs"></div>
-        </div>
-
-        <div id="modal-extra-section"></div>
       </div>
     </div>
   </div>

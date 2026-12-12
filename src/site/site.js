@@ -1650,46 +1650,428 @@
       }
 
       /* ============================================================
-         DETAIL MODAL, SAGA EXPLORER & STREAMING PLAYER
+         MIAW-STYLE FICHE MEDIA, SAGA EXPLORER & STREAMING PLAYER
          ============================================================ */
       const modalBackdrop = document.getElementById('detail-modal-backdrop');
+      const detailModal = document.getElementById('detail-modal');
       let currentModalItem = null;
       let currentTrailerKey = null;
+      let currentModalMeta = {
+        logoUrl: '',
+        backdropUrl: '',
+        overview: '',
+        year: '',
+        rating: '',
+        season: 1,
+        episode: 1,
+        epTitle: '',
+        totalEpisodes: 6,
+        totalSeasons: 1,
+        duration: 2700,
+        currentTime: 0,
+        progress: 18,
+        lang: 'vf',
+        serverId: 'metalfix-4k',
+        quality: '4K HDR',
+        validSeasons: [],
+        episodesBySeason: {},
+        sagaParts: [],
+        originalLanguage: 'en'
+      };
+
+      // Serveurs réels du lecteur (MetalFlix, MetalFlix-2, …), publiés par le
+      // lecteur React (src/site/PlayerHost.tsx) via window.__mfSite.servers().
+      let playerServers = { servers: [], languages: [], lang: 'vf' };
       let currentModalIsAnime = false;
+      // Télé : lecteur plein écran (la télécommande y est réglée), pas de vue intégrée.
+      const WATCH_INLINE = !IS_TV;
+
+      /** Vide le cadre du lecteur sans toucher au lecteur React (il se retire seul). */
+      function clearPlayerScreen() {
+        const screen = document.getElementById('player-screen');
+        [...screen.children].forEach(el => { if (!el.classList.contains('mfp')) el.remove(); });
+      }
+
+      function exitWatchMode() {
+        if (window.MetalFlixPlayer && window.MetalFlixPlayer.close) window.MetalFlixPlayer.close();
+        playerServers = { servers: [], languages: [], lang: 'vf' };
+        detailModal.classList.remove('is-watching');
+        clearPlayerScreen();
+        document.getElementById('player-panel').classList.remove('active');
+        if (currentModalItem) renderModalActionButtons();
+      }
 
       function closeModal() {
+        exitWatchMode();
         modalBackdrop.classList.remove('open');
         updateBodyScrollLock();
-        document.getElementById('player-screen').innerHTML = '';
-        document.getElementById('player-panel').classList.remove('active');
+      }
+
+      function updateWatchEndTimeDisplay() {
+        const el = document.getElementById('watch-end-time-text');
+        if (!el) return;
+        const dur = Math.max(60, Number(currentModalMeta.duration) || 2700);
+        const pct = Math.max(0, Math.min(99, Number(currentModalMeta.progress) || 0));
+        const remainingSec = typeof currentModalMeta.remainingSec === 'number'
+          ? Math.max(60, currentModalMeta.remainingSec)
+          : Math.max(60, Math.round(dur * (1 - pct / 100)));
+        const finishDate = new Date(Date.now() + remainingSec * 1000);
+        const hh = String(finishDate.getHours()).padStart(2, '0');
+        const mm = String(finishDate.getMinutes()).padStart(2, '0');
+        const remMin = Math.max(1, Math.round(remainingSec / 60));
+        el.textContent = `Se termine à ${hh}:${mm} · Encore ${remMin} min`;
+      }
+
+      function renderWatchTopbar() {
+        if (!currentModalItem) return;
+        document.getElementById('watch-top-title').textContent = currentModalItem.title || '';
+        const subEl = document.getElementById('watch-top-sub');
+        if (currentModalItem.media_type === 'tv') {
+          const epT = currentModalMeta.epTitle ? ` — ${currentModalMeta.epTitle}` : '';
+          subEl.textContent = `S${currentModalMeta.season}·É${currentModalMeta.episode}${epT}`;
+        } else {
+          const mins = Math.round((currentModalMeta.duration || 5400) / 60);
+          subEl.textContent = `${currentModalMeta.year || 'HD'} · ${mins} min`;
+        }
+
+        const nextBtn = document.getElementById('watch-next-btn');
+        const nextLbl = document.getElementById('watch-next-label');
+        const next = getNextWatchTarget();
+        if (next) {
+          nextBtn.style.display = 'inline-flex';
+          nextLbl.textContent = next.label;
+        } else {
+          nextBtn.style.display = 'none';
+        }
+      }
+
+      function getNextWatchTarget() {
+        if (!currentModalItem) return null;
+        if (currentModalItem.media_type === 'tv') {
+          const s = Number(currentModalMeta.season || 1);
+          const e = Number(currentModalMeta.episode || 1);
+          const eps = currentModalMeta.episodesBySeason[s] || [];
+          const totalEp = eps.length || Number(currentModalMeta.totalEpisodes || 1);
+          if (e < totalEp) {
+            const ns = String(s).padStart(2, '0');
+            const ne = String(e + 1).padStart(2, '0');
+            return { type: 'tv', season: s, episode: e + 1, label: `Suivant S${ns}E${ne}` };
+          }
+          const valid = currentModalMeta.validSeasons || [];
+          const idx = valid.findIndex(x => Number(x.season_number) === s);
+          if (idx >= 0 && idx + 1 < valid.length) {
+            const nextS = Number(valid[idx + 1].season_number);
+            const ns = String(nextS).padStart(2, '0');
+            return { type: 'tv', season: nextS, episode: 1, label: `Suivant S${ns}E01` };
+          }
+          return null;
+        }
+        if (currentModalMeta.sagaParts && currentModalMeta.sagaParts.length > 1) {
+          const idx = currentModalMeta.sagaParts.findIndex(p => p.id === currentModalItem.id);
+          if (idx >= 0 && idx + 1 < currentModalMeta.sagaParts.length) {
+            const nextFilm = currentModalMeta.sagaParts[idx + 1];
+            return { type: 'movie', movie: nextFilm, label: `Suivant : ${nextFilm.title}` };
+          }
+        }
+        return null;
+      }
+
+      async function goToNextWatchItem() {
+        const next = getNextWatchTarget();
+        if (!next) return;
+        if (next.type === 'tv') {
+          const eps = await ensureSeasonLoaded(currentModalItem.id, next.season);
+          const epObj = eps.find(x => x.episode_number === next.episode) || eps[0];
+          const dur = epObj && epObj.runtime ? epObj.runtime * 60 : currentModalMeta.duration;
+          startPlayer(`S${next.season} • Ép.${next.episode}`, {
+            season: next.season,
+            episode: next.episode,
+            epTitle: epObj ? epObj.name : `Épisode ${next.episode}`,
+            totalEpisodes: eps.length || currentModalMeta.totalEpisodes,
+            duration: dur,
+            overview: (epObj && epObj.overview) || currentModalMeta.overview,
+            restart: true
+          });
+        } else if (next.type === 'movie' && next.movie) {
+          openDetailModal(next.movie.id, 'movie', true);
+        }
+      }
+
+      async function ensureSeasonLoaded(tvId, seasonNum) {
+        const sKey = Number(seasonNum);
+        if (currentModalMeta.episodesBySeason[sKey]) {
+          return currentModalMeta.episodesBySeason[sKey];
+        }
+        try {
+          const sData = await tmdb(`/tv/${tvId}/season/${sKey}`);
+          const eps = (sData.episodes || []).filter(ep => !ep.air_date || ep.air_date <= TODAY_ISO);
+          currentModalMeta.episodesBySeason[sKey] = eps;
+          return eps;
+        } catch {
+          return [];
+        }
+      }
+
+      function renderWatchSidebar(seasonNumToShow = null) {
+        const grid = document.getElementById('watch-grid');
+        const sidebarTitle = document.getElementById('watch-sidebar-title');
+        const pillsEl = document.getElementById('watch-season-pills');
+        const listEl = document.getElementById('watch-episodes-list');
+
+        if (!currentModalItem) return;
+
+        if (currentModalItem.media_type === 'tv' && currentModalMeta.validSeasons.length) {
+          grid.classList.remove('no-sidebar');
+          sidebarTitle.textContent = 'Épisodes';
+          const activeSeason = Number(seasonNumToShow || currentModalMeta.season || currentModalMeta.validSeasons[0].season_number);
+
+          pillsEl.style.display = 'flex';
+          pillsEl.innerHTML = currentModalMeta.validSeasons.map(s =>
+            `<button class="watch-season-tab ${Number(s.season_number) === activeSeason ? 'active' : ''}" data-wsnum="${s.season_number}" type="button">Saison ${s.season_number}</button>`
+          ).join('');
+
+          pillsEl.querySelectorAll('.watch-season-tab').forEach(btn => {
+            btn.addEventListener('click', async () => {
+              const num = Number(btn.dataset.wsnum);
+              listEl.innerHTML = '<p style="color:var(--text-secondary);padding:12px;font-size:0.84rem;">Chargement…</p>';
+              await ensureSeasonLoaded(currentModalItem.id, num);
+              renderWatchSidebar(num);
+            });
+          });
+
+          const eps = currentModalMeta.episodesBySeason[activeSeason] || [];
+          if (!eps.length) {
+            listEl.innerHTML = '<p style="color:var(--text-secondary);padding:12px;font-size:0.84rem;">Chargement des épisodes…</p>';
+            ensureSeasonLoaded(currentModalItem.id, activeSeason).then(() => renderWatchSidebar(activeSeason));
+            return;
+          }
+
+          listEl.innerHTML = '';
+          eps.forEach(ep => {
+            const isCurrent = activeSeason === Number(currentModalMeta.season) && ep.episode_number === Number(currentModalMeta.episode);
+            const thumbSrc = ep.still_path ? IMG_STILL + ep.still_path : currentModalMeta.backdropUrl;
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = `watch-ep-card ${isCurrent ? 'active' : ''}`;
+            btn.innerHTML = `
+              <div class="watch-ep-thumb">
+                <img src="${thumbSrc}" alt="" loading="lazy" />
+                ${isCurrent ? '<span class="en-cours-badge">• EN COURS</span>' : ''}
+              </div>
+              <div style="min-width:0;">
+                <div class="watch-ep-title">${ep.episode_number}. ${escapeHtml(ep.name || 'Épisode ' + ep.episode_number)}</div>
+                <div class="watch-ep-dur">${ep.runtime ? ep.runtime + ' min' : Math.round(currentModalMeta.duration / 60) + ' min'}</div>
+                <div class="watch-ep-desc">${escapeHtml(ep.overview || 'Disponible sur MetalFlix en VF, VOSTFR et VO.')}</div>
+              </div>
+            `;
+            btn.addEventListener('click', () => {
+              startPlayer(`S${activeSeason} • Ép.${ep.episode_number}`, {
+                season: activeSeason,
+                episode: ep.episode_number,
+                epTitle: ep.name || `Épisode ${ep.episode_number}`,
+                totalEpisodes: eps.length,
+                duration: ep.runtime ? ep.runtime * 60 : currentModalMeta.duration,
+                overview: ep.overview || currentModalMeta.overview,
+                restart: true
+              });
+            });
+            listEl.appendChild(btn);
+            if (isCurrent) {
+              requestAnimationFrame(() => btn.scrollIntoView({ block: 'nearest', behavior: 'smooth' }));
+            }
+          });
+        } else if (currentModalMeta.sagaParts && currentModalMeta.sagaParts.length > 1) {
+          grid.classList.remove('no-sidebar');
+          sidebarTitle.textContent = 'Films de la saga';
+          pillsEl.style.display = 'none';
+          listEl.innerHTML = '';
+          currentModalMeta.sagaParts.forEach((film, idx) => {
+            const isCurrent = film.id === currentModalItem.id;
+            const thumbSrc = film.backdrop_path ? IMG_STILL + film.backdrop_path : (film.poster_path ? IMG_POSTER + film.poster_path : '');
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = `watch-ep-card ${isCurrent ? 'active' : ''}`;
+            btn.innerHTML = `
+              <div class="watch-ep-thumb">
+                <img src="${thumbSrc}" alt="" loading="lazy" />
+                ${isCurrent ? '<span class="en-cours-badge">• EN COURS</span>' : ''}
+              </div>
+              <div style="min-width:0;">
+                <div class="watch-ep-title">${idx + 1}. ${escapeHtml(film.title)}</div>
+                <div class="watch-ep-dur">${(film.release_date || '').slice(0, 4) || 'Film'}</div>
+                <div class="watch-ep-desc">${escapeHtml(film.overview || 'Film de la saga disponible sur MetalFlix.')}</div>
+              </div>
+            `;
+            btn.addEventListener('click', () => {
+              if (!isCurrent) openDetailModal(film.id, 'movie', true);
+            });
+            listEl.appendChild(btn);
+          });
+        } else {
+          grid.classList.add('no-sidebar');
+          pillsEl.innerHTML = '';
+          listEl.innerHTML = '';
+        }
+      }
+
+      function renderWatchServerControls() {
+        const serversRow = document.getElementById('watch-servers-row');
+        if (!serversRow) return;
+        serversRow.innerHTML = '';
+        const trailerMode = currentModalMeta.lang === 'trailer';
+
+        // Langue (seulement pour les lecteurs extérieurs qui la proposent).
+        if (!trailerMode && playerServers.languages && playerServers.languages.length > 1) {
+          const langRow = document.createElement('div');
+          langRow.className = 'watch-lang-row';
+          langRow.innerHTML = `<span class="watch-row-label">Langue</span><div class="lang-pill-group"></div>`;
+          const group = langRow.querySelector('.lang-pill-group');
+          playerServers.languages.forEach(opt => {
+            const b = document.createElement('button');
+            b.type = 'button';
+            b.className = `lang-tab-btn ${opt.value === playerServers.lang ? 'active' : ''}`;
+            b.textContent = opt.label;
+            b.addEventListener('click', () => window.MetalFlixPlayer && window.MetalFlixPlayer.setLang && window.MetalFlixPlayer.setLang(opt.value));
+            group.appendChild(b);
+          });
+          serversRow.appendChild(langRow);
+        }
+
+        const list = playerServers.servers || [];
+        list.forEach(srv => {
+          const isActive = !trailerMode && srv.active;
+          const status = isActive ? srv.status : 'idle';
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = `server-btn ${isActive ? 'active' : ''} ${isActive && status === 'offline' ? 'offline' : ''}`;
+          btn.dataset.srvid = srv.id;
+          btn.innerHTML = `
+            <span class="srv-radio">${isActive ? '✓' : ''}</span>
+            <span class="srv-dot ${status}"></span>
+            <span>${escapeHtml(srv.label)}</span>
+            ${srv.tag ? `<span class="srv-tag">${escapeHtml(srv.tag)}</span>` : ''}
+          `;
+          btn.addEventListener('click', () => loadPlayerServer('vf', srv.id));
+          serversRow.appendChild(btn);
+        });
+
+        if (trailerMode && currentTrailerKey) {
+          const trBtn = document.createElement('button');
+          trBtn.type = 'button';
+          trBtn.className = 'server-btn active';
+          trBtn.innerHTML = `
+            <span class="srv-radio">✓</span>
+            <span class="srv-dot online"></span>
+            <span>MetalFlix</span>
+            <span class="srv-tag">Bande-annonce HD</span>
+          `;
+          serversRow.appendChild(trBtn);
+        }
+
+        const active = trailerMode
+          ? { status: currentTrailerKey ? 'online' : 'offline', label: 'Bande-annonce' }
+          : (list.find(x => x.active) || { status: 'checking', label: 'MetalFlix' });
+        const detectPill = document.createElement('div');
+        detectPill.id = 'server-detect-pill';
+        if (active.status === 'online') {
+          detectPill.className = 'server-detect-pill ok';
+          detectPill.innerHTML = `<span class="srv-dot online"></span><span>${escapeHtml(active.label)} • En ligne</span>`;
+        } else if (active.status === 'offline') {
+          detectPill.className = 'server-detect-pill err';
+          detectPill.innerHTML = `<span class="srv-dot offline"></span><span>Serveur indisponible — essaie un autre serveur</span>`;
+        } else {
+          detectPill.className = 'server-detect-pill';
+          detectPill.innerHTML = `<span class="srv-dot checking"></span><span>Recherche de la vidéo…</span>`;
+        }
+        serversRow.appendChild(detectPill);
       }
 
       async function openDetailModal(id, type = 'movie', autoPlay = false) {
         modalBackdrop.classList.add('open');
+        modalBackdrop.scrollTop = 0;
         updateBodyScrollLock();
-        document.getElementById('player-panel').classList.remove('active');
-        document.getElementById('player-screen').innerHTML = '';
-        document.getElementById('modal-extra-section').innerHTML = '<p style="color:var(--text-secondary);">Chargement des détails…</p>';
+        exitWatchMode();
+        document.getElementById('modal-extra-section').innerHTML = '<p style="color:var(--text-secondary);">Chargement de la fiche…</p>';
+        document.getElementById('fiche-cast-section').innerHTML = '';
+        document.getElementById('fiche-videos-section').innerHTML = '';
+        document.getElementById('fiche-similar-section').innerHTML = '';
 
-        const [details, videos, credits, recs, similar, logoUrl] = await Promise.all([
+        const ratingPromise = type === 'tv'
+          ? tmdb(`/tv/${id}/content_ratings`).catch(() => null)
+          : tmdb(`/movie/${id}/release_dates`).catch(() => null);
+
+        const [details, videos, credits, recs, similar, logoUrl, ratingData] = await Promise.all([
           tmdb(`/${type}/${id}`),
           tmdb(`/${type}/${id}/videos`, { language: 'fr-FR' }).then(async r => (r.results && r.results.length) ? r : tmdb(`/${type}/${id}/videos`, { language: 'en-US' })),
           tmdb(`/${type}/${id}/credits`),
           tmdb(`/${type}/${id}/recommendations`),
           tmdb(`/${type}/${id}/similar`),
-          fetchTitleLogoUrl(id, type)
+          fetchTitleLogoUrl(id, type),
+          ratingPromise
         ]);
 
         const item = normalizeItem({ ...details, media_type: type }, type);
         currentModalItem = item;
         currentModalIsAnime = isAnimeItem(details);
+        const relYear = (item.release_date || '').slice(0, 4);
+        const validSeasons = type === 'tv' && details.seasons
+          ? details.seasons.filter(s => s.season_number > 0 && (!s.air_date || s.air_date <= TODAY_ISO))
+          : [];
+        const validSeasonsCount = validSeasons.length ? validSeasons.length : 1;
+        const defaultDur = type === 'movie'
+          ? Math.max(600, (details.runtime || 120) * 60)
+          : Math.max(600, ((Array.isArray(details.episode_run_time) && details.episode_run_time[0]) || 45) * 60);
 
-        const yt = (videos.results || []).find(v => v.site === 'YouTube' && (v.type === 'Trailer' || v.type === 'Teaser')) || (videos.results || [])[0];
-        currentTrailerKey = yt ? yt.key : null;
+        const savedCw = account.continueWatching.find(i => i.id === item.id && i.media_type === item.media_type);
+        let initSeason = validSeasons.length ? validSeasons[0].season_number : 1;
+        let initEpisode = 1;
+        if (savedCw && type === 'tv') {
+          // Reprise : la saison et l'épisode enregistrés par le lecteur.
+          if (savedCw.season) initSeason = Number(savedCw.season) || initSeason;
+          if (savedCw.episode) initEpisode = Number(savedCw.episode) || 1;
+          if (!savedCw.season && savedCw.episodeLabel) {
+            const m = savedCw.episodeLabel.match(/S(\d+).*?(?:Ép\.|E)(\d+)/i);
+            if (m) {
+              initSeason = Number(m[1]) || initSeason;
+              initEpisode = Number(m[2]) || 1;
+            }
+          }
+        }
 
-        document.getElementById('modal-backdrop-img').src = details.backdrop_path
+        const backdropFull = details.backdrop_path
           ? `${IMG_BACKDROP}${details.backdrop_path}`
           : (details.poster_path ? `${IMG_POSTER}${details.poster_path}` : '');
+
+        currentModalMeta = {
+          logoUrl: logoUrl || '',
+          backdropUrl: details.backdrop_path ? `https://image.tmdb.org/t/p/original${details.backdrop_path}` : backdropFull,
+          overview: details.overview || '',
+          year: relYear,
+          rating: item.vote_average ? Number(item.vote_average).toFixed(1) : '',
+          season: initSeason,
+          episode: initEpisode,
+          epTitle: '',
+          totalEpisodes: 6,
+          totalSeasons: validSeasonsCount,
+          duration: defaultDur,
+          currentTime: 0,
+          progress: savedCw ? savedCw.progress : 18,
+          lang: 'vf',
+          serverId: 'metalfix-4k',
+          quality: '4K HDR',
+          validSeasons,
+          episodesBySeason: {},
+          sagaParts: [],
+          originalLanguage: details.original_language || 'en'
+        };
+
+        const ytVideos = (videos.results || []).filter(v => v.site === 'YouTube' && v.key);
+        const yt = ytVideos.find(v => v.type === 'Trailer') || ytVideos.find(v => v.type === 'Teaser') || ytVideos[0];
+        currentTrailerKey = yt ? yt.key : null;
+
+        document.getElementById('modal-backdrop-img').src = backdropFull;
+        document.getElementById('detail-ambient-img').src = backdropFull;
+        document.getElementById('fiche-type-chip').textContent = isAnimeItem(details) ? 'ANIMÉ' : (type === 'tv' ? 'SÉRIE' : 'FILM');
 
         const modalTitleSlot = document.getElementById('modal-title-slot');
         if (logoUrl) {
@@ -1697,38 +2079,69 @@
         } else {
           modalTitleSlot.innerHTML = `<h2 class="modal-hero-title" id="modal-title">${escapeHtml(item.title)}</h2>`;
         }
+
+        let ageCert = '';
+        if (ratingData && Array.isArray(ratingData.results)) {
+          if (type === 'tv') {
+            const fr = ratingData.results.find(r => r.iso_3166_1 === 'FR') || ratingData.results.find(r => r.iso_3166_1 === 'US');
+            if (fr && fr.rating) ageCert = fr.rating;
+          } else {
+            const fr = ratingData.results.find(r => r.iso_3166_1 === 'FR') || ratingData.results.find(r => r.iso_3166_1 === 'US');
+            const rd = fr && (fr.release_dates || []).find(x => x.certification);
+            if (rd) ageCert = rd.certification;
+          }
+        }
+
         const year = (item.release_date || '').slice(0, 4);
-        const runtime = details.runtime ? `${Math.floor(details.runtime / 60)}h ${details.runtime % 60}min` : (details.number_of_seasons ? `${details.number_of_seasons} Saison(s)` : 'HD');
-        const genres = (details.genres || []).map(g => g.name).join(' • ');
-        const cast = (credits.cast || []).slice(0, 6).map(c => c.name).join(', ');
-        const prod = (details.production_companies || []).slice(0, 2).map(p => p.name).join(', ');
+        const totalEpsSum = validSeasons.reduce((acc, s) => acc + (s.episode_count || 0), 0);
+        const runtime = details.runtime
+          ? `${Math.floor(details.runtime / 60)}h ${details.runtime % 60}min`
+          : (validSeasons.length ? `${validSeasons.length} Saison${validSeasons.length > 1 ? 's' : ''}${totalEpsSum ? ' · ' + totalEpsSum + ' Ép.' : ''}` : 'HD');
+        const genresList = (details.genres || []).map(g => g.name);
+        const genres = genresList.join(' • ');
+        const castList = (credits.cast || []).slice(0, 14);
+        const creators = type === 'tv'
+          ? (details.created_by || []).map(c => c.name).join(', ')
+          : (credits.crew || []).filter(c => c.job === 'Director').map(c => c.name).join(', ');
+        const prod = type === 'tv' && details.networks && details.networks.length
+          ? details.networks.slice(0, 2).map(n => n.name).join(', ')
+          : (details.production_companies || []).slice(0, 2).map(p => p.name).join(', ');
+        const countries = (details.production_countries || []).map(c => c.name).slice(0, 2).join(', ');
 
-        // Plus de pastilles au-dessus du titre : elles recouvraient le logo.
-        document.getElementById('modal-badges').innerHTML = '';
-
-        document.getElementById('modal-meta').innerHTML = `
-          <span class="hero-match">${Math.min(99, Math.round((details.vote_average || 7.5) * 10 + 12))}% Recommandé</span>
-          <span>${year || 'Récent'}</span>
-          <span>${runtime}</span>
-          <span class="hero-rating">★ ${(details.vote_average || 7.8).toFixed(1)}</span>
+        document.getElementById('modal-badges').innerHTML = `
+          ${genresList.slice(0, 3).map(g => `<span class="badge-chip">${escapeHtml(g)}</span>`).join('')}
+          <span class="badge-chip vf">VF • VOSTFR • VO</span>
+          ${ageCert ? `<span class="badge-chip red">${escapeHtml(ageCert)}</span>` : ''}
         `;
 
-        document.getElementById('modal-overview').textContent = details.overview || 'Aucun synopsis disponible en français pour ce titre.';
+        const statusLabel = details.status === 'Returning Series' ? 'En cours' : (details.status === 'Ended' ? 'Terminée' : (details.status || 'Disponible'));
+        document.getElementById('modal-meta').innerHTML = `
+          <span class="hero-match">${Math.min(99, Math.round((details.vote_average || 7.5) * 10 + 12))}% Recommandé</span>
+          <span>${year || 'Récent'}${type === 'tv' && statusLabel === 'En cours' ? ' - En cours' : ''}</span>
+          <span>${runtime}</span>
+          <span class="hero-rating">★ ${(details.vote_average || 7.8).toFixed(1)} / 10</span>
+        `;
+
+        const fullOverview = details.overview || 'Aucun synopsis disponible en français pour ce titre.';
+        document.getElementById('modal-overview').textContent = fullOverview;
+        document.getElementById('modal-overview-full').textContent = fullOverview;
         document.getElementById('modal-specs').innerHTML = `
+          ${creators ? `<div><strong>${type === 'tv' ? 'Création :' : 'Réalisation :'}</strong> ${escapeHtml(creators)}</div>` : ''}
           <div><strong>Genres :</strong> ${escapeHtml(genres || 'Cinéma')}</div>
-          <div><strong>Casting :</strong> ${escapeHtml(cast || 'Non renseigné')}</div>
-          <div><strong>Statut :</strong> ${escapeHtml(details.status || 'Disponible')}</div>
+          <div><strong>Statut :</strong> ${escapeHtml(statusLabel)}</div>
+          ${prod ? `<div><strong>Réseau / Studio :</strong> ${escapeHtml(prod)}</div>` : ''}
+          ${countries ? `<div><strong>Pays :</strong> ${escapeHtml(countries)}</div>` : ''}
+          <div><strong>Serveur :</strong> MetalFlix (4K HDR / HD)</div>
         `;
 
         renderModalActionButtons();
 
-        // Extra section: Saga link + TV Episodes + Similar
         const extraEl = document.getElementById('modal-extra-section');
         extraEl.innerHTML = '';
 
         if (details.belongs_to_collection) {
           const sagaBanner = document.createElement('div');
-          sagaBanner.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap;padding:16px 20px;border-radius:14px;background:rgba(229,9,20,0.12);border:1px solid rgba(229,9,20,0.35);margin-bottom:24px;';
+          sagaBanner.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap;padding:16px 20px;border-radius:14px;background:rgba(229,9,20,0.12);border:1px solid rgba(229,9,20,0.35);margin-bottom:28px;';
           sagaBanner.innerHTML = `
             <div>
               <div style="font-size:0.75rem;text-transform:uppercase;letter-spacing:0.08em;color:#ff7b82;font-weight:700;">Fait partie d'une Saga</div>
@@ -1737,71 +2150,192 @@
             <button class="btn-crimson" id="modal-open-saga-btn" type="button" style="padding:9px 18px;font-size:0.86rem;">Voir toute la saga →</button>
           `;
           extraEl.appendChild(sagaBanner);
+          const colPromise = tmdb(`/collection/${details.belongs_to_collection.id}`).then(col => {
+            currentModalMeta.sagaParts = [...(col.parts || [])].filter(isReleased).sort((a, b) => (a.release_date || '9999').localeCompare(b.release_date || '9999'));
+            return col;
+          }).catch(() => null);
           document.getElementById('modal-open-saga-btn').onclick = async () => {
-            const col = await tmdb(`/collection/${details.belongs_to_collection.id}`);
-            openSagaModal(col);
+            const col = await colPromise;
+            if (col) openSagaModal(col);
           };
         }
 
-        if (type === 'tv' && details.seasons && details.seasons.length) {
-          const validSeasons = details.seasons.filter(s => s.season_number > 0 && (!s.air_date || s.air_date <= TODAY_ISO));
-          if (validSeasons.length) {
-            const epWrap = document.createElement('div');
-            epWrap.style.marginBottom = '32px';
-            epWrap.innerHTML = `
-              <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;margin-bottom:14px;">
-                <h3 style="font-size:1.22rem;font-weight:700;">Épisodes</h3>
-                <div class="season-pills-bar" id="modal-season-pills">
-                  ${validSeasons.map((s, idx) => `<button class="filter-pill ${idx === 0 ? 'active' : ''}" data-snum="${s.season_number}" type="button">Saison ${s.season_number}</button>`).join('')}
+        if (type === 'tv' && validSeasons.length) {
+          const epWrap = document.createElement('div');
+          epWrap.className = 'fiche-section';
+          epWrap.innerHTML = `
+            <div class="fiche-section-head">
+              <h3 class="fiche-section-title">Saisons</h3>
+            </div>
+            <div class="season-pills-bar" id="modal-season-pills" style="margin-bottom:24px;">
+              ${validSeasons.map(s => `
+                <button class="fiche-season-card ${Number(s.season_number) === initSeason ? 'active' : ''}" data-snum="${s.season_number}" type="button">
+                  <span class="s-name">Saison ${s.season_number}</span>
+                  <span class="s-meta">${(s.air_date || '').slice(0, 4) || '—'} · ${s.episode_count || '?'} épisodes</span>
+                </button>
+              `).join('')}
+            </div>
+            <div class="fiche-section-head">
+              <h3 class="fiche-section-title">Épisodes <span class="fiche-section-sub" id="fiche-ep-count"></span></h3>
+              <input type="text" class="fiche-ep-search" id="fiche-ep-search" placeholder="Aller à un épisode (ex. 2, S1E4, mot…)" />
+            </div>
+            <div class="episodes-list" id="modal-episodes-list"></div>
+          `;
+          extraEl.appendChild(epWrap);
+
+          let activeFicheSeasonEps = [];
+          const renderFicheEpisodes = (filterText = '') => {
+            const epListEl = document.getElementById('modal-episodes-list');
+            const activeSeasonNum = Number(epWrap.querySelector('.fiche-season-card.active')?.dataset.snum || initSeason);
+            const q = filterText.trim().toLowerCase();
+            let filtered = activeFicheSeasonEps;
+            if (q) {
+              const sxe = q.match(/^s(\d+)\s*e(\d+)$/i);
+              filtered = activeFicheSeasonEps.filter(ep => {
+                if (sxe) return Number(sxe[1]) === activeSeasonNum && ep.episode_number === Number(sxe[2]);
+                if (/^\d+$/.test(q)) return ep.episode_number === Number(q);
+                return (ep.name || '').toLowerCase().includes(q) || (ep.overview || '').toLowerCase().includes(q);
+              });
+            }
+            epListEl.innerHTML = '';
+            if (!filtered.length) {
+              epListEl.innerHTML = '<p style="color:var(--text-secondary);padding:12px 0;">Aucun épisode trouvé pour cette recherche.</p>';
+              return;
+            }
+            filtered.forEach(ep => {
+              const row = document.createElement('div');
+              row.className = 'episode-row';
+              const thumbSrc = ep.still_path ? IMG_STILL + ep.still_path : backdropFull;
+              const numPad = String(ep.episode_number).padStart(2, '0');
+              row.innerHTML = `
+                <div class="episode-num">${numPad}</div>
+                <div class="episode-thumb-wrap">
+                  <img class="episode-thumb" src="${thumbSrc}" alt="" loading="lazy" />
+                  <div class="episode-thumb-play"><span>▶</span></div>
                 </div>
-              </div>
-              <div class="episodes-list" id="modal-episodes-list"></div>
-            `;
-            extraEl.appendChild(epWrap);
-
-            const loadSeason = async (num) => {
-              const epListEl = document.getElementById('modal-episodes-list');
-              epListEl.innerHTML = '<p style="color:var(--text-secondary);">Chargement des épisodes…</p>';
-              const sData = await tmdb(`/tv/${id}/season/${num}`);
-              epListEl.innerHTML = '';
-              const eps = (sData.episodes || []).filter(ep => !ep.air_date || ep.air_date <= TODAY_ISO);
-              eps.forEach(ep => {
-                const row = document.createElement('div');
-                row.className = 'episode-row';
-                const thumbSrc = ep.still_path ? IMG_STILL + ep.still_path : (details.backdrop_path ? IMG_STILL + details.backdrop_path : '');
-                row.innerHTML = `
-                  <div class="episode-num">${ep.episode_number}</div>
-                  <div class="episode-thumb-wrap">
-                    <img class="episode-thumb" src="${thumbSrc}" alt="" loading="lazy" />
-                    <div class="episode-thumb-play"><span>▶</span></div>
+                <div style="min-width:0;">
+                  <div class="episode-meta-head">
+                    <div class="episode-title-txt">S${activeSeasonNum} E${ep.episode_number} · ${escapeHtml(ep.name || 'Épisode ' + ep.episode_number)}</div>
+                    ${ep.runtime ? `<span class="episode-dur">${ep.runtime} min</span>` : ''}
                   </div>
-                  <div style="min-width:0;">
-                    <div class="episode-meta-head">
-                      <div class="episode-title-txt">${escapeHtml(ep.name || 'Épisode ' + ep.episode_number)}</div>
-                      ${ep.runtime ? `<span class="episode-dur">${ep.runtime} min</span>` : ''}
-                    </div>
-                    <div class="episode-desc">${escapeHtml(ep.overview || 'Épisode disponible en VF et VOSTFR.')}</div>
-                  </div>
-                `;
-                row.addEventListener('click', () => startPlayer(`S${num} • Ép.${ep.episode_number}`, num, ep.episode_number));
-                makePressable(row, `Épisode ${ep.episode_number}`);
-                epListEl.appendChild(row);
-              });
-            };
-
-            const pillsWrap = document.getElementById('modal-season-pills');
-            pillsWrap.querySelectorAll('.filter-pill').forEach(btn => {
-              btn.addEventListener('click', () => {
-                pillsWrap.querySelectorAll('.filter-pill').forEach(b => b.classList.remove('active'));
-                btn.classList.add('active');
-                loadSeason(btn.dataset.snum);
-              });
+                  <div class="episode-desc">${escapeHtml(ep.overview || 'Épisode disponible en VF, VOSTFR et VO sur MetalFlix.')}</div>
+                </div>
+              `;
+              row.addEventListener('click', () => startPlayer(`S${activeSeasonNum} • Ép.${ep.episode_number}`, {
+                season: activeSeasonNum,
+                episode: ep.episode_number,
+                epTitle: ep.name || `Épisode ${ep.episode_number}`,
+                totalEpisodes: activeFicheSeasonEps.length,
+                duration: ep.runtime ? ep.runtime * 60 : currentModalMeta.duration,
+                overview: ep.overview || currentModalMeta.overview,
+                restart: true
+              }));
+              makePressable(row, `Épisode ${ep.episode_number}`);
+              epListEl.appendChild(row);
             });
-            loadSeason(validSeasons[0].season_number);
-          }
+          };
+
+          const loadSeason = async (num) => {
+            const epListEl = document.getElementById('modal-episodes-list');
+            epListEl.innerHTML = '<p style="color:var(--text-secondary);">Chargement des épisodes…</p>';
+            const eps = await ensureSeasonLoaded(id, num);
+            activeFicheSeasonEps = eps;
+            document.getElementById('fiche-ep-count').textContent = `Saison ${num} · ${eps.length} épisode${eps.length > 1 ? 's' : ''}`;
+            if (Number(num) === Number(currentModalMeta.season) && eps.length) {
+              currentModalMeta.totalEpisodes = eps.length;
+              const curEp = eps.find(x => x.episode_number === currentModalMeta.episode) || eps[0];
+              if (curEp) {
+                currentModalMeta.epTitle = curEp.name || `Épisode ${curEp.episode_number}`;
+                if (curEp.runtime) currentModalMeta.duration = curEp.runtime * 60;
+              }
+            }
+            const searchInp = document.getElementById('fiche-ep-search');
+            renderFicheEpisodes(searchInp ? searchInp.value : '');
+          };
+
+          document.getElementById('fiche-ep-search').addEventListener('input', (e) => {
+            const val = e.target.value;
+            const sxe = val.trim().match(/^s(\d+)\s*e(\d+)$/i);
+            if (sxe) {
+              const targetS = Number(sxe[1]);
+              const pill = epWrap.querySelector(`.fiche-season-card[data-snum="${targetS}"]`);
+              if (pill && !pill.classList.contains('active')) {
+                epWrap.querySelectorAll('.fiche-season-card').forEach(b => b.classList.remove('active'));
+                pill.classList.add('active');
+                loadSeason(targetS);
+                return;
+              }
+            }
+            renderFicheEpisodes(val);
+          });
+
+          const pillsWrap = document.getElementById('modal-season-pills');
+          pillsWrap.querySelectorAll('.fiche-season-card').forEach(btn => {
+            btn.addEventListener('click', () => {
+              pillsWrap.querySelectorAll('.fiche-season-card').forEach(b => b.classList.remove('active'));
+              btn.classList.add('active');
+              loadSeason(btn.dataset.snum);
+            });
+          });
+          await loadSeason(initSeason);
         }
 
-        // True similarity: prioritize TMDB /recommendations + genre-overlap scoring, then fallback to matching-genre /similar
+        if (castList.length) {
+          const castSec = document.getElementById('fiche-cast-section');
+          castSec.className = 'fiche-section';
+          castSec.innerHTML = `
+            <div class="fiche-section-head">
+              <h3 class="fiche-section-title">Casting & Distribution</h3>
+            </div>
+            <div class="cast-strip">
+              ${castList.map(c => {
+                const initials = (c.name || '?').split(' ').map(w => w[0]).join('').slice(0, 2).toUpperCase();
+                return `
+                  <div class="cast-card">
+                    ${c.profile_path
+                      ? `<img class="cast-photo" src="https://image.tmdb.org/t/p/w185${c.profile_path}" alt="${escapeHtml(c.name)}" loading="lazy" />`
+                      : `<div class="cast-avatar-fallback">${escapeHtml(initials)}</div>`}
+                    <div class="cast-name">${escapeHtml(c.name)}</div>
+                    <div class="cast-role">${escapeHtml(c.character || 'Rôle')}</div>
+                  </div>
+                `;
+              }).join('')}
+            </div>
+          `;
+        }
+
+        if (ytVideos.length) {
+          const vidSec = document.getElementById('fiche-videos-section');
+          vidSec.className = 'fiche-section';
+          vidSec.innerHTML = `
+            <div class="fiche-section-head">
+              <h3 class="fiche-section-title">Bandes-annonces & Vidéos</h3>
+            </div>
+            <div class="trailer-strip" id="fiche-trailer-strip"></div>
+          `;
+          const strip = document.getElementById('fiche-trailer-strip');
+          ytVideos.slice(0, 6).forEach(v => {
+            const card = document.createElement('button');
+            card.type = 'button';
+            card.className = 'trailer-card';
+            card.innerHTML = `
+              <div class="trailer-card-thumb">
+                <img src="https://img.youtube.com/vi/${v.key}/hqdefault.jpg" alt="" loading="lazy" />
+                <div class="trailer-play-badge"><span>▶</span></div>
+              </div>
+              <div class="trailer-card-info">
+                <div style="font-size:0.82rem;font-weight:700;color:#fff;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(v.name || 'Bande-annonce')}</div>
+                <div style="font-size:0.72rem;color:var(--text-secondary);margin-top:2px;">${escapeHtml(v.type || 'Vidéo')} · YouTube</div>
+              </div>
+            `;
+            card.addEventListener('click', () => {
+              currentTrailerKey = v.key;
+              startPlayer('', { lang: 'trailer' });
+            });
+            strip.appendChild(card);
+          });
+        }
+
         const targetGenres = new Set((details.genres || []).map(g => g.id));
         const targetIsAnime = isAnimeItem(details);
         const recPool = [];
@@ -1823,13 +2357,13 @@
           .map(x => x.candidate);
 
         if (simList.length) {
-          const simSec = document.createElement('div');
-          simSec.innerHTML = `<h3 style="font-size:1.18rem;font-weight:700;margin-bottom:14px;">Titres similaires</h3>`;
+          const simSec = document.getElementById('fiche-similar-section');
+          simSec.className = 'fiche-section';
+          simSec.innerHTML = `<div class="fiche-section-head"><h3 class="fiche-section-title">Recommandations</h3></div>`;
           const simGrid = document.createElement('div');
           simGrid.className = 'responsive-grid';
           simList.forEach(s => simGrid.appendChild(createMediaCard(s, { defaultType: s.media_type || type })));
           simSec.appendChild(simGrid);
-          extraEl.appendChild(simSec);
         }
 
         if (autoPlay) startPlayer('');
@@ -1839,12 +2373,23 @@
         if (!currentModalItem) return;
         const saved = isInWatchlist(currentModalItem.id, currentModalItem.media_type);
         const watched = isWatched(currentModalItem.id, currentModalItem.media_type);
+        const existing = account.continueWatching.find(i => i.id === currentModalItem.id && i.media_type === currentModalItem.media_type);
         const actions = document.getElementById('modal-actions');
 
+        let playLabel = '▶ Regarder';
+        if (currentModalItem.media_type === 'tv') {
+          playLabel = existing
+            ? `▶ Reprendre S${currentModalMeta.season} E${currentModalMeta.episode}`
+            : `▶ Regarder S${currentModalMeta.season} E${currentModalMeta.episode}`;
+        } else if (existing) {
+          playLabel = `▶ Reprendre (${existing.progress}%)`;
+        }
+
         actions.innerHTML = `
-          <button class="btn-primary" id="modal-play-btn" type="button" data-tv-start>▶ Regarder</button>
+          <button class="btn-primary" id="modal-play-btn" type="button" data-tv-start>${playLabel}</button>
           <button class="btn-glass ${saved ? 'active-saved' : ''}" id="modal-wl-btn" type="button">${saved ? '✓ Dans Ma Liste' : '+ Ma Liste'}</button>
           <button class="btn-glass ${watched ? 'active-saved' : ''}" id="modal-watched-btn" type="button">${watched ? '✓ Déjà vu' : 'Marquer vu'}</button>
+          ${currentTrailerKey ? '<button class="btn-glass" id="modal-trailer-btn" type="button">Bande-annonce</button>' : ''}
         `;
 
         document.getElementById('modal-play-btn').onclick = () => startPlayer('');
@@ -1856,20 +2401,47 @@
           markAsWatched(currentModalItem);
           renderModalActionButtons();
         };
+        const trBtn = document.getElementById('modal-trailer-btn');
+        if (trBtn) trBtn.onclick = () => startPlayer('', { lang: 'trailer' });
       }
 
       /**
-       * Lance le vrai lecteur MetalFlix (src/site/PlayerHost.tsx) par-dessus la
-       * fiche. Sans épisode précis, on reprend là où on s'était arrêté.
+       * « Regarder » : la vue lecture s'ouvre dans la fiche (lecteur en haut,
+       * serveurs en dessous, épisodes à droite) avec le vrai lecteur MetalFlix
+       * (src/site/PlayerHost.tsx) monté dans #player-screen. Sur télé, le
+       * lecteur reste en plein écran, piloté à la télécommande.
        */
-      function startPlayer(episodeLabel = '', season = null, episode = null) {
+      function startPlayer(episodeLabel = '', epContext = null) {
         if (!currentModalItem) return;
         const item = currentModalItem;
+        if (epContext) currentModalMeta = { ...currentModalMeta, ...epContext };
+        const screen = document.getElementById('player-screen');
+        const lbl = document.getElementById('player-progress-label');
+
+        // Bande-annonce YouTube dans le cadre du lecteur.
+        if (epContext && epContext.lang === 'trailer') {
+          if (!currentTrailerKey) return;
+          if (window.MetalFlixPlayer && window.MetalFlixPlayer.close) window.MetalFlixPlayer.close();
+          currentModalMeta.lang = 'trailer';
+          detailModal.classList.add('is-watching');
+          modalBackdrop.scrollTop = 0;
+          clearPlayerScreen();
+          screen.insertAdjacentHTML('beforeend', `<iframe src="https://www.youtube.com/embed/${currentTrailerKey}?autoplay=1&rel=0" allow="autoplay; encrypted-media; picture-in-picture" allowfullscreen style="width:100%;height:100%;border:0;"></iframe>`);
+          renderWatchTopbar();
+          renderWatchSidebar(currentModalMeta.season);
+          renderWatchServerControls();
+          document.getElementById('watch-end-time-text').textContent = 'Bande-annonce';
+          if (lbl) lbl.textContent = '';
+          bindMarkDone();
+          return;
+        }
+
+        currentModalMeta.lang = 'vf';
         const existing = account.continueWatching.find(i => i.id === item.id && i.media_type === item.media_type);
         let initial;
-        if (season != null) {
-          initial = { season: Number(season), episode: Number(episode) || 1 };
-        } else if (existing) {
+        if (epContext && epContext.season != null && (epContext.restart || !existing)) {
+          initial = { season: Number(epContext.season) || 1, episode: Number(epContext.episode) || 1 };
+        } else if (existing && (!epContext || (Number(existing.season || 1) === Number(currentModalMeta.season) && Number(existing.episode || 1) === Number(currentModalMeta.episode)))) {
           initial = {
             season: existing.season || 1,
             episode: existing.episode || 1,
@@ -1877,77 +2449,98 @@
             seconds: existing.seconds || undefined
           };
         } else {
-          initial = { season: 1, episode: 1 };
+          initial = { season: Number(currentModalMeta.season) || 1, episode: Number(currentModalMeta.episode) || 1 };
         }
-        if (window.MetalFlixPlayer) {
-          window.MetalFlixPlayer.open({ item, anime: currentModalIsAnime, initial, logo: titleLogoCache.get(`${item.media_type}_${item.id}`) || null });
+        currentModalMeta.season = initial.season;
+        currentModalMeta.episode = initial.episode;
+        currentModalMeta.progress = initial.progress ? Math.round(initial.progress * 100) : 0;
+        currentModalMeta.remainingSec = undefined;
+        const logo = titleLogoCache.get(`${item.media_type}_${item.id}`) || currentModalMeta.logoUrl || null;
+
+        if (!WATCH_INLINE || !window.MetalFlixPlayer) {
+          if (window.MetalFlixPlayer) window.MetalFlixPlayer.open({ item, anime: currentModalIsAnime, initial, logo });
           return;
         }
-        legacyStartPlayer(episodeLabel);
+
+        detailModal.classList.add('is-watching');
+        modalBackdrop.scrollTop = 0;
+        clearPlayerScreen();
+        if (lbl) lbl.textContent = `${currentModalMeta.progress}%`;
+        renderWatchTopbar();
+        renderWatchSidebar(currentModalMeta.season);
+        renderWatchServerControls();
+        updateWatchEndTimeDisplay();
+        bindMarkDone();
+        window.MetalFlixPlayer.open({ item, anime: currentModalIsAnime, initial, logo, embed: screen });
       }
 
-      function legacyStartPlayer(episodeLabel = '') {
-        if (!currentModalItem) return;
-        const panel = document.getElementById('player-panel');
-        panel.classList.add('active');
-
-        const existing = account.continueWatching.find(i => i.id === currentModalItem.id && i.media_type === currentModalItem.media_type);
-        const initialProgress = existing ? existing.progress : 18;
-        const slider = document.getElementById('player-progress-slider');
-        slider.value = initialProgress;
-        document.getElementById('player-progress-label').textContent = `${initialProgress}%`;
-        upsertContinueWatching(currentModalItem, initialProgress, episodeLabel);
-
-        loadPlayerServer('trailer');
-        panel.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-
-        slider.oninput = () => {
-          const val = Number(slider.value);
-          document.getElementById('player-progress-label').textContent = `${val}%`;
-        };
-        slider.onchange = () => {
-          const val = Number(slider.value);
-          upsertContinueWatching(currentModalItem, val, episodeLabel);
-          renderModalActionButtons();
-        };
+      function bindMarkDone() {
         document.getElementById('player-mark-done-btn').onclick = () => {
           markAsWatched(currentModalItem);
-          renderModalActionButtons();
-          panel.classList.remove('active');
+          exitWatchMode();
         };
       }
 
-      function loadPlayerServer(srv) {
-        document.querySelectorAll('.server-btn[data-srv]').forEach(b => b.classList.toggle('active', b.dataset.srv === srv));
-        const screen = document.getElementById('player-screen');
-        if (srv === 'trailer' && currentTrailerKey) {
-          screen.innerHTML = `<iframe src="https://www.youtube.com/embed/${currentTrailerKey}?autoplay=1&rel=0" allow="autoplay; encrypted-media; picture-in-picture" allowfullscreen style="width:100%;height:100%;border:0;"></iframe>`;
-        } else {
-          const langLabel = srv === 'vostfr' ? 'VOSTFR 1080p' : 'VF 4K ULTRA HD';
-          screen.innerHTML = `
-            <div style="text-align:center;padding:28px;max-width:480px;">
-              <div class="brand-wordmark" style="font-size:2.4rem;margin-bottom:8px;">METALFLIX PLAYER</div>
-              <p style="color:var(--text-secondary);font-size:0.94rem;margin-bottom:16px;">Lecture en cours : <strong style="color:#fff;">${escapeHtml(currentModalItem.title)}</strong> (${langLabel})</p>
-              <div style="display:inline-flex;align-items:center;gap:8px;padding:8px 16px;border-radius:99px;background:rgba(229,9,20,0.2);border:1px solid rgba(229,9,20,0.5);font-size:0.82rem;color:#fca5a5;">
-                ● Progression synchronisée dans « Mon Compte → En cours »
-              </div>
-            </div>
-          `;
+      /** Choix d'un serveur sous le lecteur : le lecteur bascule tout seul. */
+      function loadPlayerServer(lang = 'vf', serverId = '') {
+        if (currentModalMeta.lang === 'trailer') {
+          startPlayer('', {});
+          if (serverId) setTimeout(() => window.MetalFlixPlayer && window.MetalFlixPlayer.setServer && window.MetalFlixPlayer.setServer(serverId), 0);
+          return;
+        }
+        if (serverId && window.MetalFlixPlayer && window.MetalFlixPlayer.setServer) window.MetalFlixPlayer.setServer(serverId);
+      }
+
+      /** Le lecteur annonce ses serveurs (liste, actif, état). */
+      function onPlayerServers(info) {
+        playerServers = info || { servers: [], languages: [], lang: 'vf' };
+        if (detailModal.classList.contains('is-watching')) renderWatchServerControls();
+      }
+
+      /** Progression réelle du lecteur : bas de la vue lecture, épisode suivi. */
+      function onPlayerProgress(item, update) {
+        if (!currentModalItem || !detailModal.classList.contains('is-watching')) return;
+        if (Number(item.id) !== Number(currentModalItem.id)) return;
+        const pct = Math.max(0, Math.min(100, Math.round((update.ratio || 0) * 100)));
+        currentModalMeta.progress = pct;
+        if (update.seconds && update.ratio > 0.002) {
+          const duration = update.seconds / update.ratio;
+          currentModalMeta.duration = duration;
+          currentModalMeta.remainingSec = Math.max(60, duration - update.seconds);
+        }
+        const lbl = document.getElementById('player-progress-label');
+        if (lbl) lbl.textContent = `${pct}%`;
+        updateWatchEndTimeDisplay();
+        if (currentModalItem.media_type === 'tv' && update.season && update.episode &&
+            (Number(update.season) !== Number(currentModalMeta.season) || Number(update.episode) !== Number(currentModalMeta.episode))) {
+          currentModalMeta.season = Number(update.season);
+          currentModalMeta.episode = Number(update.episode);
+          const eps = currentModalMeta.episodesBySeason[currentModalMeta.season] || [];
+          const epObj = eps.find(x => x.episode_number === currentModalMeta.episode);
+          currentModalMeta.epTitle = epObj ? (epObj.name || `Épisode ${currentModalMeta.episode}`) : '';
+          renderWatchTopbar();
+          renderWatchSidebar(currentModalMeta.season);
         }
       }
 
       async function openSagaModal(col) {
         modalBackdrop.classList.add('open');
+        modalBackdrop.scrollTop = 0;
         updateBodyScrollLock();
-        document.getElementById('player-panel').classList.remove('active');
-        document.getElementById('player-screen').innerHTML = '';
+        exitWatchMode();
+        document.getElementById('fiche-cast-section').innerHTML = '';
+        document.getElementById('fiche-videos-section').innerHTML = '';
+        document.getElementById('fiche-similar-section').innerHTML = '';
 
         const full = col.parts ? col : await tmdb(`/collection/${col.id}`);
         const parts = [...(full.parts || [])].filter(isReleased).sort((a, b) => (a.release_date || '9999').localeCompare(b.release_date || '9999'));
 
-        document.getElementById('modal-backdrop-img').src = full.backdrop_path
+        const bgUrl = full.backdrop_path
           ? `${IMG_BACKDROP}${full.backdrop_path}`
           : (parts[0] && parts[0].backdrop_path ? `${IMG_BACKDROP}${parts[0].backdrop_path}` : '');
+        document.getElementById('modal-backdrop-img').src = bgUrl;
+        document.getElementById('detail-ambient-img').src = bgUrl;
+        document.getElementById('fiche-type-chip').textContent = 'SAGA';
 
         document.getElementById('modal-badges').innerHTML = `
           <span class="badge-chip red">SAGA INTÉGRALE</span>
@@ -1955,8 +2548,12 @@
         `;
         document.getElementById('modal-title-slot').innerHTML = `<h2 class="modal-hero-title" id="modal-title">${escapeHtml(full.name || full.label)}</h2>`;
         document.getElementById('modal-actions').innerHTML = `
-          <button class="btn-primary" id="saga-add-all-btn" type="button">+ Ajouter toute la saga à Ma Liste</button>
+          ${parts.length ? '<button class="btn-primary" id="saga-play-first-btn" type="button">▶ Regarder le 1er film</button>' : ''}
+          <button class="btn-glass" id="saga-add-all-btn" type="button">+ Ajouter toute la saga à Ma Liste</button>
         `;
+        if (parts.length) {
+          document.getElementById('saga-play-first-btn').onclick = () => openDetailModal(parts[0].id, 'movie', true);
+        }
         document.getElementById('saga-add-all-btn').onclick = () => {
           parts.forEach(p => {
             if (!isInWatchlist(p.id, 'movie')) account.watchlist.unshift(normalizeItem(p, 'movie'));
@@ -1965,12 +2562,14 @@
           showToast(`${parts.length} films de la saga ajoutés à Ma Liste !`);
         };
 
+        const sagaOverview = full.overview || `Retrouvez tous les films de la saga ${full.name} dans l’ordre officiel.`;
         document.getElementById('modal-meta').innerHTML = `<span>Ordre chronologique de sortie</span>`;
-        document.getElementById('modal-overview').textContent = full.overview || `Retrouvez tous les films de la saga ${full.name} dans l’ordre officiel.`;
-        document.getElementById('modal-specs').innerHTML = `<div><strong>Nombre de films :</strong> ${parts.length}</div>`;
+        document.getElementById('modal-overview').textContent = sagaOverview;
+        document.getElementById('modal-overview-full').textContent = sagaOverview;
+        document.getElementById('modal-specs').innerHTML = `<div><strong>Nombre de films :</strong> ${parts.length}</div><div><strong>Serveur :</strong> MetalFlix</div>`;
 
         const extraEl = document.getElementById('modal-extra-section');
-        extraEl.innerHTML = `<h3 style="font-size:1.22rem;font-weight:700;">Chronologie de la saga</h3><div class="saga-timeline-list" id="saga-timeline-list"></div>`;
+        extraEl.innerHTML = `<div class="fiche-section"><div class="fiche-section-head"><h3 class="fiche-section-title">Chronologie de la saga</h3></div><div class="saga-timeline-list" id="saga-timeline-list"></div></div>`;
         const listEl = document.getElementById('saga-timeline-list');
 
         parts.forEach((film, idx) => {
@@ -1978,7 +2577,7 @@
           row.className = 'episode-row';
           const thumbSrc = film.backdrop_path ? IMG_STILL + film.backdrop_path : (film.poster_path ? IMG_POSTER + film.poster_path : '');
           row.innerHTML = `
-            <div class="episode-num">${idx + 1}</div>
+            <div class="episode-num">${String(idx + 1).padStart(2, '0')}</div>
             <div class="episode-thumb-wrap">
               <img class="episode-thumb" src="${thumbSrc}" alt="" loading="lazy" />
               <div class="episode-thumb-play"><span>▶</span></div>
@@ -2553,23 +3152,22 @@
           }
         });
 
-        // Modal & Player
+        // Fiche plein écran & vue lecture
         document.getElementById('close-modal-btn').addEventListener('click', closeModal);
+        document.getElementById('fiche-back-btn').addEventListener('click', closeModal);
+        document.getElementById('watch-back-fiche-btn').addEventListener('click', exitWatchMode);
+        document.getElementById('watch-next-btn').addEventListener('click', goToNextWatchItem);
         modalBackdrop.addEventListener('click', (e) => { if (e.target === modalBackdrop) closeModal(); });
-        document.getElementById('close-player-btn').addEventListener('click', () => {
-          document.getElementById('player-panel').classList.remove('active');
-          document.getElementById('player-screen').innerHTML = '';
-        });
-        document.querySelectorAll('.server-btn[data-srv]').forEach(btn => {
-          btn.addEventListener('click', () => loadPlayerServer(btn.dataset.srv));
-        });
 
         // Global keyboard shortcuts
         // Écouté en premier (capture) : si le lecteur est ouvert, Échap est pour lui seul.
         window.addEventListener('keydown', (e) => {
           if (e.key === 'Escape') {
             if (document.querySelector('.mf-modal')) return;
-            if (modalBackdrop.classList.contains('open')) closeModal();
+            // Un menu du lecteur intégré est ouvert : Échap le ferme d'abord (géré par le lecteur).
+            if (document.querySelector('#player-screen .popover-menu.open, #player-screen .episodes-drawer.open')) return;
+            if (detailModal.classList.contains('is-watching')) exitWatchMode();
+            else if (modalBackdrop.classList.contains('open')) closeModal();
             else if (searchOverlay.classList.contains('open')) closeSearchOverlay();
             else if (accountPage.classList.contains('open')) closeAccountPage();
           } else if ((e.key === '/' || (e.ctrlKey && e.key.toLowerCase() === 'k')) && !['INPUT', 'TEXTAREA'].includes(document.activeElement.tagName)) {
@@ -2589,7 +3187,10 @@
         applyCloud: (lists, cloudUser) => applyCloudState(lists, cloudUser),
         isInWatchlist: (item) => isInWatchlist(item.id, item.media_type),
         toggleWatchlist: (item) => toggleWatchlist(item),
+        servers: (info) => onPlayerServers(info),
+        playerClosed() { if (detailModal.classList.contains('is-watching')) exitWatchMode(); },
         progress(item, update) {
+          onPlayerProgress(item, update);
           const norm = normalizeItem(item);
           const series = norm.media_type === 'tv';
           const pct = Math.round((update.ratio || 0) * 100);
@@ -2618,6 +3219,7 @@
       // Télécommande : « Retour » ramène d'abord à l'accueil (voir lib/tv.ts).
       if (typeof window.__mfSetAppBack === 'function') {
         window.__mfSetAppBack(() => {
+          if (detailModal.classList.contains('is-watching')) { exitWatchMode(); return true; }
           if (currentView !== 'home') { switchView('home'); return true; }
           return false;
         });

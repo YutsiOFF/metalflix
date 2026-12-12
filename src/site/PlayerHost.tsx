@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import PlayerModal, { type PlaySubject } from "../components/PlayerModal";
+import PlayerModal, { type PlayerControl, type PlayerServersInfo, type PlaySubject } from "../components/PlayerModal";
 
 /** Un titre tel que le site (site.js) le manipule : la forme TMDB normalisée. */
 interface SiteItem {
@@ -18,6 +18,8 @@ interface OpenRequest {
   /** Logo officiel du titre (TMDB), pour l'écran de pause. */
   logo?: string | null;
   initial?: { season: number; episode: number; progress?: number; seconds?: number };
+  /** Vue lecture de la fiche : le lecteur s'affiche dans cet élément (sinon plein écran). */
+  embed?: HTMLElement | null;
 }
 
 interface SiteBridge {
@@ -25,21 +27,39 @@ interface SiteBridge {
   toggleWatchlist: (item: SiteItem) => void;
   progress: (item: SiteItem, update: { season: number; episode: number; ratio: number; seconds?: number }) => void;
   reset: () => void;
+  servers?: (info: PlayerServersInfo) => void;
+  playerClosed?: () => void;
 }
 
 type Win = Window & {
-  MetalFlixPlayer?: { open: (request: OpenRequest) => void };
+  MetalFlixPlayer?: {
+    open: (request: OpenRequest) => void;
+    close: () => void;
+    setServer: (id: string) => void;
+    setLang: (value: string) => void;
+  };
   __mfSite?: SiteBridge;
 };
 
 // Le site peut demander le lecteur avant le premier rendu de React : la
 // demande attend ici et part dès que l'hôte est monté.
 let pending: OpenRequest | null = null;
-let deliver: ((request: OpenRequest) => void) | null = null;
+let deliver: ((request: OpenRequest | null) => void) | null = null;
+const control: { current: PlayerControl | null } = { current: null };
 (window as Win).MetalFlixPlayer = {
   open(request) {
     if (deliver) deliver(request);
     else pending = request;
+  },
+  close() {
+    pending = null;
+    deliver?.(null);
+  },
+  setServer(id) {
+    control.current?.setServer(id);
+  },
+  setLang(value) {
+    control.current?.setLang(value);
   },
 };
 
@@ -54,7 +74,7 @@ export default function PlayerHost() {
   const [request, setRequest] = useState<(OpenRequest & { key: number }) | null>(null);
 
   useEffect(() => {
-    deliver = (next) => setRequest({ ...next, key: Date.now() });
+    deliver = (next) => setRequest(next ? { ...next, key: Date.now() } : null);
     if (pending) {
       deliver(pending);
       pending = null;
@@ -65,7 +85,7 @@ export default function PlayerHost() {
   }, []);
 
   if (!request) return null;
-  const { item, anime, initial, logo } = request;
+  const { item, anime, initial, logo, embed } = request;
   const site = (window as Win).__mfSite;
   const series = item.media_type === "tv";
   const subject: PlaySubject = {
@@ -89,9 +109,13 @@ export default function PlayerHost() {
       wanted={site?.isInWatchlist(item) ?? false}
       onToggleWatch={() => site?.toggleWatchlist(item)}
       onProgress={(update) => site?.progress(item, update)}
+      embed={embed ?? null}
+      controlRef={control}
+      onServers={(info) => site?.servers?.(info)}
       onClose={() => {
         site?.reset();
         setRequest(null);
+        if (embed) site?.playerClosed?.();
       }}
     />
   );

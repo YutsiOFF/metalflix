@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import {
   Bookmark,
   BookmarkCheck,
@@ -85,6 +86,15 @@ interface PlayerModalProps {
   onToggleDone?: () => void;
   onWatched?: (subject: PlaySubject, season: number, episode: number) => void;
   onProgress?: (update: { season: number; episode: number; ratio: number; seconds?: number }) => void;
+  /**
+   * Lecteur intégré à la page (vue lecture de la fiche) : il s'affiche dans cet
+   * élément au lieu du plein écran ; la page montre les serveurs sous le cadre.
+   */
+  embed?: HTMLElement | null;
+  /** Serveurs du titre, publiés à la page à chaque changement (mode intégré). */
+  onServers?: (info: PlayerServersInfo) => void;
+  /** Commandes envoyées par la page (choix du serveur, de la langue). */
+  controlRef?: { current: PlayerControl | null };
 }
 
 const PLAYABLE: MoviezLang[] = ["vf", "vo", "vostfr", "multi"];
@@ -116,6 +126,24 @@ const initials = (name: string) =>
     .map((part) => part[0]?.toUpperCase() ?? "")
     .join("");
 
+export interface PlayerServerEntry {
+  id: string;
+  label: string;
+  tag?: string;
+  active: boolean;
+  /** État du serveur actif : en recherche, lu, ou en échec. */
+  status: "checking" | "online" | "offline" | "idle";
+}
+export interface PlayerServersInfo {
+  servers: PlayerServerEntry[];
+  languages: { value: string; label: string }[];
+  lang: string;
+}
+export interface PlayerControl {
+  setServer: (id: string) => void;
+  setLang: (value: string) => void;
+}
+
 export default function PlayerModal({
   subject,
   onClose,
@@ -126,6 +154,9 @@ export default function PlayerModal({
   onToggleDone,
   onWatched,
   onProgress,
+  embed = null,
+  onServers,
+  controlRef,
 }: PlayerModalProps) {
   /**
    * The sheet comes first — trailer, plot, cast, then "Lecture" — because that
@@ -1006,12 +1037,14 @@ export default function PlayerModal({
           active.blur();
           return;
         }
+        // Intégré à la page : c'est la page qui ferme la vue lecture.
+        if (embed) return;
         onClose();
       }
     };
     document.addEventListener("keydown", onKey);
     const previous = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
+    if (!embed) document.body.style.overflow = "hidden";
     return () => {
       document.removeEventListener("keydown", onKey);
       document.body.style.overflow = previous;
@@ -1988,6 +2021,61 @@ export default function PlayerModal({
 
   const serverChoices = serverOptions;
   const serverMenuSize = serverChoices.length;
+  /** Serveur suivant de la liste, proposé quand celui-ci n'a rien. */
+  const otherServer: ServerId =
+    serverChoices.length > 1
+      ? nextServer(server, { id: subject.id, title: subject.title, year: subject.year, type: subject.type, anime: subject.anime })
+      : server;
+
+  /** État du serveur actif, pour la page (point vert / orange / gris sous le cadre). */
+  const failed =
+    sourceFail ||
+    (server === "moviez" && (status === "unavailable" || status === "error" || reachable === false)) ||
+    (server === "metalflix2" && mf2.state === "failed");
+  const activeStatus: PlayerServerEntry["status"] = failed
+    ? "offline"
+    : (ownVideo && (play.duration > 0 || play.playing)) || frameMode
+      ? "online"
+      : "checking";
+  const serversKey = [
+    server,
+    activeStatus,
+    lang,
+    serverChoices.map((provider) => provider.id()).join(","),
+    frameMode ? languageOptions.map((option) => option.value).join(",") : "",
+  ].join("|");
+  useEffect(() => {
+    if (!embed || !onServers) return;
+    const list = serverChoices.length ? serverChoices : SERVERS.filter((provider) => provider.id() === server);
+    onServers({
+      servers: list.map((provider) => ({
+        id: provider.id(),
+        label: provider.label(),
+        tag: provider.id() === "moviez" ? (subject.type === "series" ? "Séries & films" : "VF / VOSTFR") : "Films",
+        active: provider.id() === server,
+        status: provider.id() === server ? activeStatus : "idle",
+      })),
+      languages: frameMode && languageOptions.length > 1 ? languageOptions : [],
+      lang,
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [serversKey, embed]);
+
+  useEffect(() => {
+    if (!controlRef) return;
+    controlRef.current = {
+      setServer: (id) => {
+        if (id === server) return;
+        setNotice("");
+        setPop(null);
+        setServer(id as ServerId);
+      },
+      setLang: (value) => setLang(value as MoviezLang),
+    };
+    return () => {
+      controlRef.current = null;
+    };
+  });
 
   const hudHidden = ownVideo && !awake && play.playing && !pop && !drawer && !upVisible;
   const pauseVisible =
@@ -2135,8 +2223,8 @@ export default function PlayerModal({
               <>
                 <h3>Titre indisponible</h3>
                 <p>Ce titre n&apos;est pas encore disponible sur le lecteur MetalFlix.</p>
-                {subject.type === "movie" ? (
-                  <div className="mfp-state-actions">{pill("Essayer VFStream", () => setServer("vfstream"))}</div>
+                {otherServer !== server ? (
+                  <div className="mfp-state-actions">{pill("Essayer un autre serveur", () => setServer(otherServer))}</div>
                 ) : null}
               </>,
             )
@@ -2146,8 +2234,8 @@ export default function PlayerModal({
               <>
                 <h3>Lecteur injoignable</h3>
                 <p>Le lecteur n&apos;a pas répondu. Réessayez dans un instant.</p>
-                {subject.type === "movie" ? (
-                  <div className="mfp-state-actions">{pill("Essayer VFStream", () => setServer("vfstream"))}</div>
+                {otherServer !== server ? (
+                  <div className="mfp-state-actions">{pill("Essayer un autre serveur", () => setServer(otherServer))}</div>
                 ) : null}
               </>,
             )
@@ -2182,7 +2270,7 @@ export default function PlayerModal({
                         },
                         true,
                       )}
-                  {subject.type === "movie" ? pill("Essayer VFStream", () => setServer("vfstream")) : null}
+                  {otherServer !== server ? pill("Essayer un autre serveur", () => setServer(otherServer)) : null}
                 </div>
               </>,
             )
@@ -2350,6 +2438,7 @@ export default function PlayerModal({
           </div>
 
           <div className="hud-top-actions">
+            {embed ? null : (<>
             {frameMode && languageOptions.length > 1 ? (
               <div className="popover-wrap">
                 <button type="button" className="glass-pill-btn" onClick={() => setPop(pop === "lang" ? null : "lang")}>
@@ -2443,6 +2532,7 @@ export default function PlayerModal({
               </svg>
               <span className="hide-sm">Fermer</span>
             </button>
+            </>)}
           </div>
         </header>
 
@@ -2947,6 +3037,8 @@ export default function PlayerModal({
       </div>
     </div>
   );
+
+  if (embed) return createPortal(player, embed);
 
   return (
     <div className="mf-modal" role="dialog" aria-modal="true" aria-label={`${subject.title} — fiche et lecteur`}>
