@@ -44,8 +44,21 @@ echo -- Mise a jour du relais (Cloudflare Worker)...
 if exist "proxy\worker.js" (
   pushd proxy
   call npx wrangler deploy
-  if errorlevel 1 echo [ATTENTION] Le relais n'a pas pu etre mis a jour : lance proxy\deployer.cmd une fois connecte a Cloudflare.
+  if errorlevel 1 (
+    popd
+    echo [ERREUR] Le relais n'a pas pu etre mis a jour : lance proxy\deployer.cmd une fois connecte a Cloudflare.
+    pause
+    exit /b 1
+  )
   popd
+
+  echo -- Verification du relais deploye...
+  call node scripts\smoke-worker.mjs
+  if errorlevel 1 (
+    echo [ERREUR] Le relais deploye ne sert pas MetalFlix-3 : le site resterait muet.
+    pause
+    exit /b 1
+  )
 )
 
 echo.
