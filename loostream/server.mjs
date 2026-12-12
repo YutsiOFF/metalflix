@@ -174,6 +174,8 @@ async function proxyStream(token, req, res) {
     res.writeHead(200, {
       "content-type": "application/vnd.apple.mpegurl",
       "cache-control": "no-store",
+      // Le site peut être servi par une autre origine (GitHub Pages).
+      "access-control-allow-origin": "*",
     });
     return res.end(lines.join("\n"));
   }
@@ -181,6 +183,7 @@ async function proxyStream(token, req, res) {
   const passthrough = {
     "content-type": type || "application/octet-stream",
     "cache-control": "no-store",
+    "access-control-allow-origin": "*",
   };
   for (const name of ["content-length", "content-range", "accept-ranges", "last-modified", "etag"]) {
     const value = upstream.headers.get(name);
@@ -219,6 +222,18 @@ const server = createServer(async (req, res) => {
   const url = new URL(req.url, `http://${req.headers.host ?? "127.0.0.1"}`);
   const route = readRoute(url.pathname);
   const origin = `${url.protocol}//${url.host}`;
+
+  // Préflight : le site peut appeler ce service depuis une autre origine.
+  if (req.method === "OPTIONS") {
+    res.writeHead(204, {
+      "access-control-allow-origin": "*",
+      "access-control-allow-methods": "GET, OPTIONS",
+      "access-control-allow-headers": "range, content-type",
+      "access-control-expose-headers": "content-length, content-range, accept-ranges",
+      "access-control-max-age": "86400",
+    });
+    return res.end();
+  }
 
   try {
     if (route.name === "health") {

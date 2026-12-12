@@ -54,7 +54,10 @@ export async function fetchSources(film: LoostreamFilm): Promise<LoostreamSource
   if (response.status === 404) return [];
   if (!response.ok) throw new Error(`resolve ${response.status}`);
   const payload = (await response.json()) as { sources?: LoostreamSource[] };
-  return Array.isArray(payload.sources) ? payload.sources : [];
+  const list = Array.isArray(payload.sources) ? payload.sources : [];
+  // Le service peut vivre sur une autre origine (GitHub Pages + domaine du
+  // service) : les chemins de relais doivent alors être absolus.
+  return list.map((source) => ({ ...source, stream: `${BASE}${source.stream}` }));
 }
 
 /** URL de l'iframe : notre page lecteur autonome, source voulue en option. */
