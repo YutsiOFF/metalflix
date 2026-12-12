@@ -24,7 +24,14 @@ import {
   type MoviezLang,
   type MoviezStream,
 } from "../lib/moviez";
-import { fetchSources as fetchLoostreamSources, type LoostreamSource } from "../lib/loostream";
+import {
+  checkOrigin as checkLooStreamOrigin,
+  fetchSources as fetchLoostreamSources,
+  forgetOrigin as forgetLooStreamOrigin,
+  readOrigin as readLooStreamOrigin,
+  saveOrigin as saveLooStreamOrigin,
+  type LoostreamSource,
+} from "../lib/loostream";
 import {
   castReady,
   castStream,
@@ -202,6 +209,8 @@ export default function PlayerModal({
   /** Sources LooStream du titre (MetalFlix-3 … MetalFlix-12). */
   const [lsList, setLsList] = useState<LoostreamSource[]>([]);
   const [lsPick, setLsPick] = useState(0);
+  /** Relit les sources après une nouvelle adresse de service. */
+  const [lsForce, setLsForce] = useState(0);
   /** Titre de la liste affichée : une liste appartient toujours à un seul titre. */
   const lsFilm = useRef<number | null>(null);
 
@@ -556,9 +565,39 @@ export default function PlayerModal({
     return () => {
       alive = false;
     };
-  }, [subject.id, subject.type, subject.anime]);
+  }, [subject.id, subject.type, subject.anime, lsForce]);
 
   const lsSource = lsList[lsPick]?.label ?? "";
+
+  /**
+   * Adresse du service LooStream. Un téléphone ne joint jamais 127.0.0.1 (c'est
+   * lui-même) : le visiteur colle l'adresse du tunnel, retenue ensuite.
+   */
+  const connectLooStream = () => {
+    setPop(null);
+    const answer = window.prompt(
+      "Adresse du service LooStream\n(par ex. https://mon-tunnel.ngrok-free.app)\nLaissez vide pour oublier l'adresse.",
+      readLooStreamOrigin(),
+    );
+    if (answer === null) return;
+    if (!answer.trim()) {
+      forgetLooStreamOrigin();
+      setLsList([]);
+      setLsForce((value) => value + 1);
+      setNotice("Adresse LooStream oubliée.");
+      return;
+    }
+    setNotice("Connexion au service LooStream…");
+    void checkLooStreamOrigin(answer).then((ok) => {
+      if (!ok) {
+        setNotice("Ce service ne répond pas. Vérifiez l'adresse du tunnel.");
+        return;
+      }
+      saveLooStreamOrigin(answer);
+      setNotice("Service LooStream connecté.");
+      setLsForce((value) => value + 1);
+    });
+  };
 
   const playing =
     server === "vfstream"
@@ -1982,7 +2021,9 @@ export default function PlayerModal({
   // LooStream ne s'affiche pas sous son nom : ses sources numérotées prennent
   // sa place dans la liste des serveurs.
   const serverChoices = serverOptions.filter((provider) => provider.id() !== "loostream");
-  const serverMenuSize = serverChoices.length + (lsList.length ? 1 : 0);
+  /** LooStream est proposé pour ce titre : son entrée de connexion suit. */
+  const lsAvailable = serverOptions.some((provider) => provider.id() === "loostream");
+  const serverMenuSize = serverChoices.length + (lsList.length ? 1 : 0) + (lsAvailable ? 1 : 0);
 
   const hudHidden = ownVideo && !awake && play.playing && !pop && !drawer && !upVisible;
   const pauseVisible =
@@ -2431,6 +2472,11 @@ export default function PlayerModal({
                       <span>{entry.label}</span>
                     </button>
                   ))}
+                  {lsAvailable ? (
+                    <button type="button" className="pop-option" onClick={connectLooStream}>
+                      <span>{lsList.length ? "Adresse LooStream…" : "Connecter LooStream…"}</span>
+                    </button>
+                  ) : null}
                   {server === "vfstream" && vf.state === "ready" && vf.title ? (
                     <>
                       <div className="pop-divider" />
