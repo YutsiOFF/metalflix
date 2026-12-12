@@ -1,6 +1,6 @@
 /**
- * Contrôle des séries sur « MetalFlix - 3 » (et sur MetalFlix-2, qui passe par
- * la même source pour une série).
+ * Contrôle des séries sur « MetalFlix - 3 ». MetalFlix-2 est un site de films :
+ * il n'est pas proposé sur une série.
  *
  * Une fiche de série ne ressemble pas à une fiche de film : miaw publie
  * `/series/<slug>/episode/<n>/saison/<n>`, la page ne contient aucune URL de

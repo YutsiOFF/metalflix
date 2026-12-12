@@ -1,7 +1,8 @@
 /**
  * Vérifie les feature flags du registre : `VITE_METALFLIX2=0` retire
  * « MetalFlix-2 », sans casser les serveurs qui restent. Vérifie aussi que les
- * séries sont proposées sur 2 et 3, et retirées quand le relais manque.
+ * séries restent sur MetalFlix et MetalFlix - 3 : MetalFlix-2 est un site de
+ * films, il n'est pas proposé sur une série.
  *
  * `node scripts/check-metalflix2-flag.mjs`
  */
@@ -73,11 +74,15 @@ check(
   `ordre conservé → ${on.SERVERS.map((provider) => provider.label()).join(" > ")}`,
 );
 
-// Les séries sont proposées sur les deux serveurs miaw ; elles disparaissent
-// avec le relais, qui porte la route de lecture.
+// Une série n'a pas de serveur 2 : Zagziv ne publie que des films. Elle
+// disparaît aussi de MetalFlix - 3 quand le relais manque.
 check(
-  JSON.stringify(labelsFor(on, series)) === JSON.stringify(["MetalFlix", "MetalFlix-2", "MetalFlix - 3"]),
+  JSON.stringify(labelsFor(on, series)) === JSON.stringify(["MetalFlix", "MetalFlix - 3"]),
   `séries → ${JSON.stringify(labelsFor(on, series))}`,
+);
+check(
+  on.nextServer("moviez", series) === "metalflix3",
+  `série : le serveur suivant saute MetalFlix-2 → ${on.nextServer("moviez", series)}`,
 );
 const noProxy = await registry({ VITE_PLAYER_PROXY: "" });
 check(

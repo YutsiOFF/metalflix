@@ -410,9 +410,9 @@ export default function PlayerModal({
       setMf2Support(false);
       return;
     }
-    // Une série n'a pas besoin de l'index Zagziv : MetalFlix-2 la lit par miaw.
+    // Zagziv ne publie que des films : MetalFlix-2 reste hors des séries.
     if (subject.type === "series") {
-      setMf2Support(true);
+      setMf2Support(false);
       return;
     }
     let alive = true;
@@ -2089,14 +2089,18 @@ export default function PlayerModal({
     onServers({
       servers: list.map((provider) => {
         const disabled = !usable.has(provider.id());
-        return {
-          id: provider.id(),
-          label: provider.label(),
-          tag: disabled
+        const filmOnly = provider.id() === "metalflix2" && subject.type === "series";
+        const tag = filmOnly
+          ? "Film uniquement"
+          : disabled
             ? "Films uniquement"
             : provider.id() === "moviez"
               ? subject.type === "series" ? "Séries & films" : "VF / VOSTFR"
-              : subject.type === "series" ? "Séries & films" : "Films",
+              : subject.type === "series" ? "Séries & films" : "Films";
+        return {
+          id: provider.id(),
+          label: provider.label(),
+          tag,
           active: provider.id() === server,
           status: provider.id() === server ? activeStatus : "idle",
           disabled,
