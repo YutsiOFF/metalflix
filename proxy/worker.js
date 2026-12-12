@@ -373,12 +373,16 @@ async function metalflix3Media(url, request) {
 function metalflix4Input(url) {
   const params = url.searchParams;
   const year = Number.parseInt(params.get("year") || "", 10);
+  const season = Number.parseInt(params.get("season") || "", 10);
+  const episode = Number.parseInt(params.get("episode") || "", 10);
   return {
     slug: params.get("slug") || "",
     title: params.get("title") || "",
     originalTitle: params.get("originalTitle") || "",
     year: Number.isFinite(year) ? year : null,
     type: params.get("type") === "series" ? "series" : "movie",
+    season: Number.isFinite(season) ? season : undefined,
+    episode: Number.isFinite(episode) ? episode : undefined,
   };
 }
 
@@ -386,11 +390,12 @@ function metalflix4Config(env) {
   return {
     apiHost: env?.PURSTREAM_API_HOST,
     cdnHost: env?.PURSTREAM_CDN_HOST,
+    hlsHost: env?.PURSTREAM_HLS_HOST,
   };
 }
 
 /**
- * MetalFlix - 4 : flux MP4 de purstream.eat.
+ * MetalFlix - 4 : flux MP4 (films) ou HLS (séries) de purstream.eat.
  *
  * La route 302 rend l'URL signée à un client d'API. La page, elle, passe par
  * `/media` : le CDN refuse le référent de GitHub Pages et une 302 seule serait
@@ -419,6 +424,8 @@ async function metalflix4(url, env) {
  * Le CDN ne répond qu'au référent de purstream. L'URL signée rendue par le
  * résolveur se lit sans référent ; si elle n'est pas encore signée, le relais
  * remet celui de purstream. Le corps est transmis en flux, `Range` compris.
+ * Pour une série, le CDN HLS bloque le Worker : on rend la playlist au
+ * navigateur, qui la lit dans le cadre isolé.
  */
 async function metalflix4Media(url, request, env) {
   const input = metalflix4Input(url);
@@ -429,6 +436,17 @@ async function metalflix4Media(url, request, env) {
       "cache-control": "no-store",
     });
   if (!result.ok) return fail();
+
+  if (result.format === "hls") {
+    return new Response(null, {
+      status: 302,
+      headers: {
+        location: result.url,
+        "cache-control": "no-store",
+        "access-control-allow-origin": "*",
+      },
+    });
+  }
 
   const pull = (target) => {
     const headers = {

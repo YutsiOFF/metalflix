@@ -75,15 +75,32 @@ check(
   `ordre conservé → ${on.SERVERS.map((provider) => provider.label()).join(" > ")}`,
 );
 
-// Une série n'a ni serveur 2 ni serveur 4 : Zagziv et purstream ne publient
-// que des films. Elle disparaît aussi de MetalFlix - 3 quand le relais manque.
+// Une série n'a pas le serveur 2 : Zagziv ne publie que des films. Elle garde
+// MetalFlix - 4 depuis que purstream lit les séries en HLS. Elle disparaît
+// aussi de MetalFlix - 3 quand le relais manque.
 check(
-  JSON.stringify(labelsFor(on, series)) === JSON.stringify(["MetalFlix", "MetalFlix - 3"]),
+  JSON.stringify(labelsFor(on, series)) === JSON.stringify(["MetalFlix", "MetalFlix - 3", "MetalFlix - 4"]),
   `séries → ${JSON.stringify(labelsFor(on, series))}`,
+);
+check(
+  on.nextServer("metalflix3", series) === "metalflix4",
+  `série : MetalFlix - 3 → MetalFlix - 4 (${on.nextServer("metalflix3", series)})`,
 );
 check(
   on.nextServer("moviez", series) === "metalflix3",
   `série : le serveur suivant saute MetalFlix-2 → ${on.nextServer("moviez", series)}`,
+);
+check(
+  on.fallbackServer("metalflix4", series, new Set(["metalflix4"])) === "metalflix3",
+  `série : 4 en échec → 3 (${on.fallbackServer("metalflix4", series, new Set(["metalflix4"]))})`,
+);
+check(
+  on.fallbackServer("metalflix3", series, new Set(["metalflix3", "metalflix4"])) === "moviez",
+  `série : 3 et 4 en échec → MetalFlix, sans boucle (${on.fallbackServer("metalflix3", series, new Set(["metalflix3", "metalflix4"]))})`,
+);
+check(
+  on.fallbackServer("metalflix4", series, new Set(["metalflix3", "metalflix4", "moviez"])) === null,
+  `série : tous en échec → arrêt (${on.fallbackServer("metalflix4", series, new Set(["metalflix3", "metalflix4", "moviez"]))})`,
 );
 const noProxy = await registry({ VITE_PLAYER_PROXY: "" });
 check(

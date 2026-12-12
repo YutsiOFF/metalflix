@@ -45,10 +45,14 @@ import {
   readServerChoice,
   saveServerChoice,
   SERVERS,
+  fallbackServer,
   nextServer,
   providerOf,
   type ServerId,
 } from "../lib/servers";
+// Le HLS d'une série purstream est chargé dans un cadre isolé. Le document et
+// son script vivent à part : la page ne peut pas lire ce CDN depuis son origine.
+import { buildMetalflix4SeriesDoc } from "./metalflix4SeriesDoc";
 
 export interface PlaySubject {
   id: number;
@@ -221,8 +225,8 @@ export default function PlayerModal({
   });
   /** Le film est-il seulement dans la base Zagziv ? (index monté à la demande) */
   const [mf2Support, setMf2Support] = useState(false);
-  /** Une seule bascule automatique par film ou épisode pour miaw. */
-  const mf3Fallback = useRef("");
+  /** Serveurs déjà en échec pour ce titre et cet épisode : aucune boucle 3 ↔ 4. */
+  const failedServers = useRef(new Set<string>());
   /** Le serveur précédent était déjà la source miaw : 2 ↔ 3 ne recharge pas. */
   const miawServerRef = useRef(false);
   /** Relance explicite : re-résout en ignorant le cache. */
@@ -235,6 +239,8 @@ export default function PlayerModal({
   const [notice, setNotice] = useState("");
   /** La playlist MetalFlix-2 n'a pas pu être lue : l'iframe du moteur reprend. */
   const [mf2Fail, setMf2Fail] = useState(false);
+  /** Le HLS de MetalFlix - 4 a échoué et aucun autre serveur ne reste. */
+  const [mf4SeriesError, setMf4SeriesError] = useState("");
 
 
   /**
@@ -286,13 +292,15 @@ export default function PlayerModal({
   }, [miawActive, subject.id, subject.title, subject.year, subject.type, season, episode]);
 
   /**
-   * MetalFlix - 4 : purstream est une source de films uniquement. Le Worker
-   * résout l'ID, demande l'API et relaie le MP4 ; le navigateur ne peut pas
-   * suivre la 302 seule (le CDN refuse le référent du site).
+   * MetalFlix - 4 : purstream publie les films en MP4 et les séries en HLS.
+   * Le Worker résout l'ID et le CDN refuse le référent de GitHub Pages. Un film
+   * passe par le relais MP4 ; une série passe par un cadre isolé, car son HLS
+   * ne peut pas être lu depuis l'origine du site.
    */
   const mf4Active = server === "metalflix4";
+  const mf4Series = mf4Active && subject.type === "series";
   const mf4Stream = useMemo<MoviezStream | null>(() => {
-    if (!mf4Active || !PLAYER_PROXY) return null;
+    if (!mf4Active || mf4Series || !PLAYER_PROXY) return null;
     const params = new URLSearchParams({
       slug: subject.slug ?? "",
       title: subject.title,
@@ -305,7 +313,37 @@ export default function PlayerModal({
       duration: null,
       kind: "file",
     };
-  }, [mf4Active, subject.id, subject.slug, subject.title, subject.year]);
+  }, [mf4Active, mf4Series, subject.id, subject.slug, subject.title, subject.year]);
+
+  /** Le Worker rend la playlist HLS ; le cadre la charge sans référent. */
+  const mf4SeriesUrl = useMemo(() => {
+    if (!mf4Series || !PLAYER_PROXY) return "";
+    const params = new URLSearchParams({
+      title: subject.title,
+      year: subject.year ? String(subject.year) : "",
+      tmdbId: String(subject.id),
+      type: "series",
+      season: String(season),
+      episode: String(episode),
+    });
+    return `${PLAYER_PROXY}/api/stream/metalflix4/media?${params.toString()}`;
+  }, [mf4Series, subject.id, subject.title, subject.year, season, episode]);
+
+  /**
+   * Le CDN HLS accepte une origine opaque, pas celle de GitHub Pages. Le cadre
+   * `sandbox` a donc une origine nulle : il peut lire la playlist et les
+   * segments. On retire les sous-titres, que hls.js confond avec un niveau.
+   */
+  const mf4SeriesDoc = useMemo(() => {
+    if (!mf4SeriesUrl || mf4SeriesError) return "";
+    // Une reprise ne s'applique qu'à l'épisode demandé, pas à l'épisode suivant.
+    const sameEpisode = initial?.season === season && initial?.episode === episode;
+    return buildMetalflix4SeriesDoc({
+      src: mf4SeriesUrl,
+      startSeconds: sameEpisode ? initial?.seconds : 0,
+      startRatio: sameEpisode ? initial?.progress : 0,
+    });
+  }, [mf4SeriesUrl, mf4SeriesError, initial?.season, initial?.seconds, initial?.progress, season, episode]);
 
   /** Le flux actif : Moviez, la playlist MetalFlix-2, le MP4 miaw ou purstream. */
   const stream = useMemo(
@@ -357,6 +395,10 @@ export default function PlayerModal({
   const videoRef = useRef<HTMLVideoElement>(null);
   const playerRef = useRef<HTMLDivElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
+  /** Cadre HLS de MetalFlix - 4 : sert à vérifier l'auteur des messages. */
+  const mf4FrameRef = useRef<HTMLIFrameElement>(null);
+  /** Dernier épisode purstream déjà compté comme vu. */
+  const mf4WatchedRef = useRef("");
 
   const isSama = subject.source === "animesama" && Boolean(subject.slug);
   const isAnime = subject.anime ?? subject.category === "anime";
@@ -510,32 +552,105 @@ export default function PlayerModal({
 
   /**
    * Miaw (MetalFlix - 3) et purstream (MetalFlix - 4) : un échec de lecture ne
-   * laisse pas la page muette. Message, puis bascule sur le serveur suivant,
-   * une seule fois par épisode et par serveur.
+   * laisse pas la page muette. Message, puis bascule sur un serveur qui n'a pas
+   * encore échoué pour ce titre et cet épisode. Le garde est un ensemble, pas
+   * une simple clé : 3 → 4 → 3 ne peut plus boucler.
    */
   const failMiaw = (from: ServerId, detail: string) => {
-    const key = `${from}:${subject.id}:${season}:${episode}`;
-    if (mf3Fallback.current === key) return;
-    mf3Fallback.current = key;
-    // 2 et 3 partagent la source miaw : inutile de rejouer le même fichier.
-    const next = from === "metalflix2" && subject.type === "series" ? "moviez" : nextServer(from, {
+    const key = (id: ServerId) => `${id}:${subject.id}:${season}:${episode}`;
+    if (failedServers.current.has(key(from))) return;
+    failedServers.current.add(key(from));
+
+    const film = {
       id: subject.id,
       type: subject.type,
       title: subject.title,
       year: subject.year,
       poster: subject.poster,
       anime: subject.anime,
-    });
+    };
+    const failed = new Set<ServerId>();
+    for (const provider of SERVERS) {
+      if (failedServers.current.has(key(provider.id()))) failed.add(provider.id());
+    }
+    const next = fallbackServer(from, film, failed);
+
+    if (!next) {
+      if (from === "metalflix4" && subject.type === "series") {
+        setMf4SeriesError(detail || "flux HLS indisponible");
+      }
+      setNotice(`${providerOf(from).label()} : ${detail} — aucun autre serveur ne lit ce titre.`);
+      return;
+    }
+
     setNotice(`${providerOf(from).label()} : ${detail} — bascule sur ${providerOf(next).label()}.`);
     setServer(next);
   };
 
-  // Un choix manuel (autre titre, autre épisode, retour sur ce serveur) rend
-  // une nouvelle bascule disponible : sans ça, un deuxième essai échoué
-  // resterait bloqué sans message.
+  /** Choix manuel : il redonne sa chance au serveur et efface l'erreur HLS. */
+  const chooseServer = (id: ServerId) => {
+    if (id === server) return;
+    failedServers.current.clear();
+    setMf4SeriesError("");
+    setNotice("");
+    setPop(null);
+    setServer(id);
+  };
+
+  // Un autre titre ou un autre épisode repart d'une ardoise propre.
   useEffect(() => {
-    mf3Fallback.current = "";
-  }, [subject.id, server, season, episode]);
+    failedServers.current.clear();
+    mf4WatchedRef.current = "";
+    setMf4SeriesError("");
+  }, [subject.id, season, episode]);
+
+  // Le cadre HLS envoie l'avancement et les erreurs. La position revient au
+  // site ; un échec bascule sur MetalFlix - 3, qui lit les séries.
+  useEffect(() => {
+    if (!mf4Series) return;
+    const onMessage = (event: MessageEvent) => {
+      // Le cadre sandboxé a une origine opaque. Vérifier l'auteur empêche un
+      // autre cadre de la page de forger une position ou une bascule.
+      if (event.origin !== "null" || event.source !== mf4FrameRef.current?.contentWindow) return;
+      const data = event.data as {
+        source?: string;
+        type?: string;
+        current?: number;
+        duration?: number;
+        detail?: string;
+      } | null;
+      if (!data || data.source !== "metalflix4-series") return;
+      if (data.type === "time" && Number(data.duration) > 0) {
+        const seconds = Math.max(0, Number(data.current) || 0);
+        progressRef.current?.({
+          season,
+          episode,
+          ratio: Math.min(1, seconds / Number(data.duration)),
+          seconds,
+        });
+      }
+      if (data.type === "ended") {
+        const endedKey = `${subject.id}:${season}:${episode}`;
+        progressRef.current?.({
+          season,
+          episode,
+          ratio: 1,
+          seconds: Number(data.duration) || undefined,
+        });
+        if (mf4WatchedRef.current !== endedKey) {
+          mf4WatchedRef.current = endedKey;
+          watchedRef.current?.(subject, season, episode);
+        }
+      }
+      if (data.type === "blocked") {
+        setNotice("Lecture bloquée par le navigateur — appuyez sur ▶ dans le lecteur.");
+      }
+      if (data.type === "stalled") failMiaw("metalflix4", "flux HLS sans réponse");
+      if (data.type === "error") failMiaw("metalflix4", data.detail || "flux HLS indisponible");
+    };
+    window.addEventListener("message", onMessage);
+    return () => window.removeEventListener("message", onMessage);
+  }, [mf4Series, subject.id, season, episode]);
 
   // Changer de serveur coupe la lecture Moviez : le flux ne continue pas à
   // charger derrière le cadre VFStream. Entre MetalFlix-2 et MetalFlix - 3 sur
@@ -1847,6 +1962,7 @@ export default function PlayerModal({
     Boolean(vfSrc) ||
     Boolean(mf3Stream) ||
     Boolean(mf4Stream) ||
+    Boolean(mf4SeriesDoc) ||
     (server === "metalflix2" && mf2.state === "ready" && Boolean(mf2.result) && !stream);
 
   const qualityLabel = level >= 0 && levels[level] ? `${levels[level]}p` : height ? `${height}p` : "Auto";
@@ -2121,9 +2237,7 @@ export default function PlayerModal({
     onServers({
       servers: list.map((provider) => {
         const disabled = !usable.has(provider.id());
-        const filmOnly =
-          (provider.id() === "metalflix2" || provider.id() === "metalflix4") &&
-          subject.type === "series";
+        const filmOnly = provider.id() === "metalflix2" && subject.type === "series";
         const tag = filmOnly
           ? "Film uniquement"
           : disabled
@@ -2131,7 +2245,7 @@ export default function PlayerModal({
             : provider.id() === "moviez"
               ? subject.type === "series" ? "Séries & films" : "VF / VOSTFR"
               : provider.id() === "metalflix4"
-                ? "MP4"
+                ? "Séries & Films"
                 : subject.type === "series" ? "Séries & films" : "Films";
         return {
           id: provider.id(),
@@ -2151,12 +2265,7 @@ export default function PlayerModal({
   useEffect(() => {
     if (!controlRef) return;
     controlRef.current = {
-      setServer: (id) => {
-        if (id === server) return;
-        setNotice("");
-        setPop(null);
-        setServer(id as ServerId);
-      },
+      setServer: (id) => chooseServer(id as ServerId),
       setLang: (value) => setLang(value as MoviezLang),
     };
     return () => {
@@ -2295,6 +2404,19 @@ export default function PlayerModal({
             }}
           />
         ) : null}
+        {mf4SeriesDoc ? (
+          <iframe
+            key={mf4SeriesUrl}
+            ref={mf4FrameRef}
+            className="mfp-frame"
+            srcDoc={mf4SeriesDoc}
+            title={`Lecteur MetalFlix - 4 — ${subject.title} S${season} E${episode}`}
+            sandbox="allow-scripts"
+            allow="autoplay; fullscreen; encrypted-media; picture-in-picture"
+            allowFullScreen
+            referrerPolicy="no-referrer"
+          />
+        ) : null}
 
         {/* États : chargement, indisponible, erreurs — mêmes actions qu'avant. */}
         {status === "loading" && !frameMode
@@ -2311,7 +2433,7 @@ export default function PlayerModal({
                 <h3>Titre indisponible</h3>
                 <p>Ce titre n&apos;est pas encore disponible sur le lecteur MetalFlix.</p>
                 {otherServer !== server ? (
-                  <div className="mfp-state-actions">{pill("Essayer un autre serveur", () => setServer(otherServer))}</div>
+                  <div className="mfp-state-actions">{pill("Essayer un autre serveur", () => chooseServer(otherServer))}</div>
                 ) : null}
               </>,
             )
@@ -2322,7 +2444,7 @@ export default function PlayerModal({
                 <h3>Lecteur injoignable</h3>
                 <p>Le lecteur n&apos;a pas répondu. Réessayez dans un instant.</p>
                 {otherServer !== server ? (
-                  <div className="mfp-state-actions">{pill("Essayer un autre serveur", () => setServer(otherServer))}</div>
+                  <div className="mfp-state-actions">{pill("Essayer un autre serveur", () => chooseServer(otherServer))}</div>
                 ) : null}
               </>,
             )
@@ -2357,7 +2479,7 @@ export default function PlayerModal({
                         },
                         true,
                       )}
-                  {otherServer !== server ? pill("Essayer un autre serveur", () => setServer(otherServer)) : null}
+                  {otherServer !== server ? pill("Essayer un autre serveur", () => chooseServer(otherServer)) : null}
                 </div>
               </>,
             )
@@ -2414,6 +2536,27 @@ export default function PlayerModal({
                     true,
                   )}
                   {pill("Revenir à MetalFlix", () => setServer("moviez"))}
+                </div>
+              </>,
+            )
+          : null}
+        {server === "metalflix4" && mf4Series && mf4SeriesError
+          ? stateBox(
+              <>
+                <h3>Flux HLS indisponible</h3>
+                <p>{mf4SeriesError}. Aucun autre serveur ne lit cet épisode pour le moment.</p>
+                <div className="mfp-state-actions">
+                  {pill(
+                    "Réessayer",
+                    () => {
+                      failedServers.current.clear();
+                      setMf4SeriesError("");
+                    },
+                    true,
+                  )}
+                  {providerOf("metalflix3").enabled()
+                    ? pill("Essayer MetalFlix - 3", () => chooseServer("metalflix3"))
+                    : null}
                 </div>
               </>,
             )
@@ -2566,9 +2709,7 @@ export default function PlayerModal({
                       type="button"
                       className={`pop-option${server === provider.id() ? " selected" : ""}`}
                       onClick={() => {
-                        setNotice("");
-                        setServer(provider.id() as ServerId);
-                        setPop(null);
+                        chooseServer(provider.id() as ServerId);
                       }}
                     >
                       <span>{provider.label()}</span>

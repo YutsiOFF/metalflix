@@ -1,19 +1,22 @@
 /**
- * MetalFlix - 4 — flux MP4 progressif de purstream.eat.
+ * MetalFlix - 4 — films MP4 et séries HLS de purstream.eat.
  *
  * La source ne publie pas d'URL stable : la fiche rend son lien de lecture en
  * JavaScript, et l'API attend un identifiant global. Le module retrouve donc
  * l'ID par la recherche officielle du site, puis demande à l'API une source
- * `format: "mp4"`. Aucun identifiant de film n'est écrit ici.
+ * `format: "mp4"` pour un film, `format: "hls"` pour un épisode. Aucun
+ * identifiant de titre n'est écrit ici.
  *
  * L'API est sans jeton. Son hôte change quand purstream change de domaine :
  * `PURSTREAM_API_HOST` le remplace, et purstream.wiki publie les changements.
  * Le CDN vient de la réponse de l'API ; `PURSTREAM_CDN_HOST` sert de nœud par
- * défaut et de secours.
+ * défaut et de secours. Les séries passent par `PURSTREAM_HLS_HOST`.
  *
  * Le CDN refuse le référent de GitHub Pages et ne répond qu'à celui de
  * purstream. La route 302 rend l'URL signée à un client d'API ; la page passe
  * par le relais `/media`, qui remet le bon référent et transmet les octets.
+ * Une série rend une 302 vers sa playlist HLS ; le cadre isolé du lecteur la
+ * charge sans référent, car le CDN HLS bloque aussi l'origine du site.
  *
  * Toutes les fonctions publiques rendent un état : aucune ne jette.
  */
@@ -26,9 +29,13 @@ export interface Metalflix4Input {
   title: string;
   originalTitle?: string;
   year?: number | null;
-  /** Les séries purstream ne publient que du HLS : ce serveur est films only. */
   type?: "movie" | "series";
+  /** Série : épisode demandé. Ignoré pour un film. */
+  season?: number;
+  episode?: number;
 }
+
+export type Metalflix4Format = "mp4" | "hls";
 
 export type Metalflix4Stage = "id" | "stream" | "range" | "";
 
@@ -41,6 +48,8 @@ export interface Metalflix4Result {
   slug: string;
   /** `pro1`, `pro2`… du CDN, vide sur échec. */
   node: string;
+  /** MP4 pour un film, HLS pour une série. */
+  format: Metalflix4Format;
   /** Dernier code HTTP utile (recherche, API, CDN). */
   status: number;
   detail: string;
@@ -54,6 +63,7 @@ export interface Metalflix4Result {
 export interface Metalflix4Config {
   apiHost?: string;
   cdnHost?: string;
+  hlsHost?: string;
 }
 
 export interface Metalflix4Health {
@@ -97,6 +107,7 @@ interface Lookup {
 
 const DEFAULT_API = "https://api.purstream.eat";
 const DEFAULT_CDN = "https://pro1.goliath.website";
+const DEFAULT_HLS = "https://free.finepulfe.xyz";
 const REFERER = "https://purstream.eat/";
 const UA =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36";
@@ -197,6 +208,7 @@ function normalizeConfig(config: Metalflix4Config = {}) {
   return {
     apiHost: String(config.apiHost || DEFAULT_API).replace(/\/+$/, ""),
     cdnHost: String(config.cdnHost || DEFAULT_CDN).replace(/\/+$/, ""),
+    hlsHost: String(config.hlsHost || DEFAULT_HLS).replace(/\/+$/, ""),
   };
 }
 
@@ -222,8 +234,26 @@ function cdnAllowed(url: string, cdnHost: string): boolean {
   }
 }
 
+/** Le HLS vient d'un autre hôte que le MP4 ; il est aussi vérifié. */
+function hlsAllowed(url: string, hlsHost: string): boolean {
+  try {
+    const target = new URL(url);
+    if (target.protocol !== "https:") return false;
+    const configured = new URL(hlsHost).hostname.toLowerCase();
+    return target.hostname.toLowerCase() === configured || /(^|\.)finepulfe\.xyz$/i.test(target.hostname);
+  } catch {
+    return false;
+  }
+}
+
+function lookupKey(input: Metalflix4Input): string {
+  return `${input.type === "series" ? "series" : "movie"}:${normTitle(input.title)}:${input.year ?? ""}`;
+}
+
 function cacheKey(input: Metalflix4Input): string {
-  return `movie:${normTitle(input.title)}:${input.year ?? ""}`;
+  return input.type === "series"
+    ? `${lookupKey(input)}:s${input.season ?? 1}:e${input.episode ?? 1}`
+    : lookupKey(input);
 }
 
 function titleMatches(candidate: string, input: Metalflix4Input): boolean {
@@ -308,6 +338,7 @@ async function search(
   const target = normTitle(input.title);
   const alt = input.originalTitle ? normTitle(input.originalTitle) : "";
   const year = Number(input.year) || null;
+  const expected = input.type === "series" ? "tv" : "movie";
 
   const found = items
     .map((raw): FoundTitle | null => {
@@ -319,8 +350,8 @@ async function search(
       const itemYear = yearOf(item.release_date);
       const sameYear = year !== null && itemYear === year;
       const nearYear = year !== null && itemYear !== null && Math.abs(itemYear - year) <= 1;
-      const score = (exact ? 100 : near * 60) + (sameYear ? 20 : nearYear ? 8 : 0) + (item.type === "movie" ? 5 : 0);
-      if (!item.id || item.type !== "movie" || score < 42) return null;
+      const score = (exact ? 100 : near * 60) + (sameYear ? 20 : nearYear ? 8 : 0) + (item.type === expected ? 5 : 0);
+      if (!item.id || item.type !== expected || score < 42) return null;
       return { id: Number(item.id), title, year: itemYear, type: String(item.type), score };
     })
     .filter((entry): entry is FoundTitle => entry !== null)
@@ -371,11 +402,12 @@ async function findId(
 
   // Un slug de fiche réelle contient `{id}-{slug}`. On le vérifie, mais un ID
   // faux (999999-malfaisante) ne doit jamais l'emporter sur la recherche.
+  const expected = input.type === "series" ? "tv" : "movie";
   const numeric = /^(\d{1,10})-/.exec(String(input.slug ?? ""));
   if (numeric) {
     const checked = await sheet(Number(numeric[1]), input, apiHost);
     if (checked) {
-      if (checked.type !== "movie") {
+      if (checked.type !== expected) {
         return { lookup: null, searches, status: 200 };
       }
       return {
@@ -404,34 +436,54 @@ async function findId(
 
 /* ------------------------------------------------------------------ lecture -- */
 
-async function sourceOf(id: number, apiHost: string): Promise<{ url: string; status: number; detail: string }> {
+async function sourceOf(
+  id: number,
+  input: Metalflix4Input,
+  apiHost: string,
+): Promise<{ url: string; format: Metalflix4Format; status: number; detail: string }> {
+  const series = input.type === "series";
+  const season = Math.max(1, Number(input.season) || 1);
+  const episode = Math.max(1, Number(input.episode) || 1);
+  const path = series
+    ? `/api/v1/stream/${id}/episode?season=${season}&episode=${episode}`
+    : `/api/v1/stream/${id}`;
   let res: Response;
   try {
-    res = await fetchRetry(`${apiHost}/api/v1/stream/${id}`, {
+    res = await fetchRetry(`${apiHost}${path}`, {
       headers: { accept: "application/json", "user-agent": UA },
       cache: "no-store",
     });
   } catch {
-    return { url: "", status: 0, detail: "L'API purstream ne répond pas" };
+    return { url: "", format: series ? "hls" : "mp4", status: 0, detail: "L'API purstream ne répond pas" };
   }
-  if (!res.ok) return { url: "", status: res.status, detail: `L'API répond ${res.status}` };
+  if (!res.ok) {
+    return { url: "", format: series ? "hls" : "mp4", status: res.status, detail: `L'API répond ${res.status}` };
+  }
 
   try {
     const data = (await res.json()) as {
       data?: { items?: { sources?: { stream_url?: string; format?: string }[] } };
     };
     const sources = data?.data?.items?.sources;
-    const mp4 = Array.isArray(sources)
+    const wanted = series ? "m3u8" : "mp4";
+    const picked = Array.isArray(sources)
       ? sources.find(
           (entry) =>
-            String(entry.format ?? "").toLowerCase() === "mp4" &&
+            String(entry.format ?? "").toLowerCase() === wanted &&
             /^https?:\/\//i.test(String(entry.stream_url ?? "")),
         )
       : null;
-    if (!mp4?.stream_url) return { url: "", status: res.status, detail: "Aucune source MP4" };
-    return { url: String(mp4.stream_url), status: res.status, detail: "" };
+    if (!picked?.stream_url) {
+      return {
+        url: "",
+        format: series ? "hls" : "mp4",
+        status: res.status,
+        detail: series ? "Aucun HLS pour cet épisode" : "Aucune source MP4",
+      };
+    }
+    return { url: String(picked.stream_url), format: series ? "hls" : "mp4", status: res.status, detail: "" };
   } catch {
-    return { url: "", status: res.status, detail: "Réponse JSON invalide" };
+    return { url: "", format: series ? "hls" : "mp4", status: res.status, detail: "Réponse JSON invalide" };
   }
 }
 
@@ -548,6 +600,7 @@ function fail(
     id: 0,
     slug: cleanSlug(input.slug) || slugify(input.title),
     node: "",
+    format: input.type === "series" ? "hls" : "mp4",
     status,
     detail,
     stage,
@@ -557,7 +610,7 @@ function fail(
 }
 
 async function resolveFresh(input: Metalflix4Input, config: ReturnType<typeof normalizeConfig>): Promise<Metalflix4Result> {
-  const key = cacheKey(input);
+  const key = lookupKey(input);
   const known = idCache.get(key);
 
   let lookup: Lookup | null = known
@@ -573,7 +626,7 @@ async function resolveFresh(input: Metalflix4Input, config: ReturnType<typeof no
         input,
         "id",
         found.status,
-        input.type === "series" ? "Séries non prises en charge" : "Film introuvable sur purstream",
+        input.type === "series" ? "Série introuvable sur purstream" : "Film introuvable sur purstream",
         searches,
       );
     }
@@ -587,22 +640,35 @@ async function resolveFresh(input: Metalflix4Input, config: ReturnType<typeof no
     purge();
   }
 
-  const source = await sourceOf(lookup.id, config.apiHost);
+  const source = await sourceOf(lookup.id, input, config.apiHost);
   if (!source.url) return fail(input, "stream", source.status, source.detail, searches);
 
-  const checked = await validate(source.url, config.cdnHost);
-  if (!checked.ok) return fail(input, "range", checked.status, checked.detail, searches);
+  let finalUrl = source.url;
+  let status = source.status;
+  if (source.format === "hls") {
+    // Le CDN HLS bloque les requêtes du Worker ; il répond au navigateur.
+    // On vérifie seulement l'hôte, sans télécharger la playlist ici.
+    if (!hlsAllowed(source.url, config.hlsHost)) {
+      return fail(input, "stream", 0, "Hôte HLS non autorisé", searches);
+    }
+  } else {
+    const checked = await validate(source.url, config.cdnHost);
+    if (!checked.ok) return fail(input, "range", checked.status, checked.detail, searches);
+    finalUrl = checked.final;
+    status = checked.status;
+  }
 
   const slug = cleanSlug(input.slug) || `${slugify(input.title)}${lookup.year ? `-${lookup.year}` : ""}`;
-  lastNode = nodeOf(checked.final) || nodeOf(source.url);
+  lastNode = nodeOf(finalUrl) || nodeOf(source.url);
   lastAt = Date.now();
   return {
     ok: true,
-    url: checked.final,
+    url: finalUrl,
     id: lookup.id,
     slug,
     node: lastNode,
-    status: checked.status,
+    format: source.format,
+    status,
     detail: "",
     stage: "",
     cached: false,
@@ -613,18 +679,14 @@ async function resolveFresh(input: Metalflix4Input, config: ReturnType<typeof no
 /* ------------------------------------------------------------------ public -- */
 
 /**
- * Résout un film purstream. `slug` peut contenir un faux ID : l'ID est
- * revérifié par la fiche, puis par la recherche. Le cache de 30 minutes ne
- * garde que des succès ; le mapping slug → ID survit 24 h.
+ * Résout un film (MP4) ou une série (HLS) purstream. `slug` peut contenir un
+ * faux ID : l'ID est revérifié par la fiche, puis par la recherche. Le cache
+ * de 30 minutes ne garde que des succès ; le mapping titre → ID survit 24 h.
  */
 export async function resolveMetalflix4(
   input: Metalflix4Input,
   config: Metalflix4Config = {},
 ): Promise<Metalflix4Result> {
-  if (input.type === "series") {
-    return fail(input, "id", 0, "Séries non prises en charge", 0);
-  }
-
   const settings = normalizeConfig(config);
   const key = cacheKey(input);
   purge();

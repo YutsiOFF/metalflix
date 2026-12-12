@@ -78,15 +78,15 @@ const metalflix3Provider: PlaybackProvider = {
 };
 
 /**
- * MetalFlix - 4 — MP4 progressif de purstream.eat. La résolution est faite
- * dans le Worker (`/api/stream/metalflix4`) : la page ne connaît que la route.
- * Purstream ne publie que des films en MP4 ; les séries restent sur le 3.
+ * MetalFlix - 4 — purstream.eat. Les films sont en MP4, les séries en HLS.
+ * La résolution est faite dans le Worker (`/api/stream/metalflix4`) : la page
+ * ne connaît que la route. Le HLS d'une série passe par le cadre isolé.
  */
 const metalflix4Provider: PlaybackProvider = {
   id: () => "metalflix4",
   label: () => "MetalFlix - 4",
   enabled: () => METALFLIX4_ENABLED,
-  supports: (film) => !film.anime && film.type === "movie",
+  supports: (film) => !film.anime,
 };
 
 /** Ordre du sélecteur : MetalFlix, MetalFlix-2, MetalFlix - 3, MetalFlix - 4. */
@@ -143,4 +143,37 @@ export function nextServer(id: ServerId, film: ServerFilm): ServerId {
   if (!available.length) return "moviez";
   const at = available.findIndex((provider) => provider.id() === id);
   return available[(at + 1) % available.length].id();
+}
+
+/**
+ * Serveur de secours après un échec, sans jamais revenir sur un serveur déjà
+ * essayé pour ce titre et cet épisode. `null` signifie qu'il ne reste rien :
+ * le lecteur affiche une erreur au lieu de faire 3 ↔ 4 à l'infini.
+ */
+export function fallbackServer(
+  id: ServerId,
+  film: ServerFilm,
+  failed: ReadonlySet<ServerId>,
+): ServerId | null {
+  const available = SERVERS.filter((provider) => provider.enabled() && provider.supports(film));
+  if (!available.length) return null;
+  // Une série purstream préfère MetalFlix - 3, qui lit les séries.
+  if (
+    id === "metalflix4" &&
+    film.type === "series" &&
+    available.some((provider) => provider.id() === "metalflix3") &&
+    !failed.has("metalflix3")
+  ) {
+    return "metalflix3";
+  }
+  const at = available.findIndex((provider) => provider.id() === id);
+  for (let step = 1; step <= available.length; step += 1) {
+    const candidate = available[(Math.max(0, at) + step) % available.length];
+    if (!candidate || candidate.id() === id) continue;
+    // 2 et 3 partagent la source miaw : inutile de rejouer le même fichier.
+    if (id === "metalflix2" && film.type === "series" && candidate.id() === "metalflix3") continue;
+    if (failed.has(candidate.id())) continue;
+    return candidate.id();
+  }
+  return null;
 }

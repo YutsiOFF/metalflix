@@ -3,8 +3,8 @@
 //
 // Sans ce test, un Worker resté sur une ancienne version rend le site muet pour
 // un serveur, sans que la publication échoue. Le script demande les 1 024
-// premiers octets d'un film et d'un épisode connus, et exige un 206 vidéo pour
-// chacun.
+// premiers octets des films et exige un 206 vidéo. Pour la série purstream, il
+// exige la 302 vers la playlist HLS.
 //
 // Run: node scripts/smoke-worker.mjs
 // Base modifiable pour un test local : PLAYER_PROXY=http://127.0.0.1:8787
@@ -43,6 +43,29 @@ for (const target of targets) {
   } catch (error) {
     failures += 1;
     console.error(`[smoke] ECHEC ${target.name} : ${error instanceof Error ? error.message : String(error)}`);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// Une série ne renvoie pas d'octets : le Worker rend la playlist HLS au
+// navigateur. Le contrôle vérifie donc la 302 et l'extension de la cible.
+{
+  const url = `${base}/api/stream/metalflix4/media?title=Breaking%20Bad&year=2008&type=series&season=1&episode=1`;
+  const abort = new AbortController();
+  const timer = setTimeout(() => abort.abort(), 25_000);
+  try {
+    const res = await fetch(url, { redirect: "manual", signal: abort.signal });
+    const location = res.headers.get("location") || "";
+    if (res.status !== 302 || !/\.m3u8/i.test(location)) {
+      failures += 1;
+      console.error(`[smoke] ECHEC série Breaking Bad (MetalFlix - 4) : ${res.status} ${location ? "cible sans .m3u8" : "sans Location"}`);
+    } else {
+      console.log("[smoke] OK série Breaking Bad (MetalFlix - 4) : 302 playlist HLS");
+    }
+  } catch (error) {
+    failures += 1;
+    console.error(`[smoke] ECHEC série Breaking Bad (MetalFlix - 4) : ${error instanceof Error ? error.message : String(error)}`);
   } finally {
     clearTimeout(timer);
   }

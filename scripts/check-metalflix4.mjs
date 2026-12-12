@@ -1,10 +1,10 @@
 /**
- * Contrôle de « MetalFlix - 4 » (purstream.eat, films MP4).
+ * Contrôle de « MetalFlix - 4 » (purstream.eat, films MP4 et séries HLS).
  *
  * Vérifie la recherche d'ID (un faux ID de slug ne doit pas gagner), la route
- * 302, le relais `/media`, le cache par film, le 502 stage « id » et une
- * couverture de 15 films. Aucun titre n'est codé dans le résolveur : les titres
- * ci-dessous ne servent qu'au contrôle.
+ * 302, le relais `/media`, la route HLS d'une série, le cache par film, le 502
+ * stage « id » et une couverture de 15 films. Aucun titre n'est codé dans le
+ * résolveur : les titres ci-dessous ne servent qu'au contrôle.
  *
  * `node scripts/check-metalflix4.mjs`
  */
@@ -58,6 +58,7 @@ const started = Date.now();
 const first = await resolver.resolveMetalflix4(MALFAISANTE);
 const elapsed = Date.now() - started;
 check(first.ok, `Malfaisante → ${first.ok ? "OK" : `${first.stage}: ${first.detail}`}`);
+check(first.format === "mp4", `film en MP4 → ${first.format}`);
 check(first.id === 16994, `ID trouvé malgré le faux 999999 → ${first.id}`);
 check(first.stage === "", `succès sans étape d'échec (${first.stage || "aucune"})`);
 check(first.node === "pro1", `nœud CDN → ${first.node || "aucun"}`);
@@ -82,8 +83,24 @@ const series = await resolver.resolveMetalflix4({
   title: "Breaking Bad",
   year: 2008,
   type: "series",
+  season: 1,
+  episode: 1,
 });
-check(!series.ok && series.stage === "id", `série refusée en films only → ${series.stage} (${series.detail})`);
+check(series.ok, `série Breaking Bad → ${series.ok ? "OK" : `${series.stage}: ${series.detail}`}`);
+check(series.id === 3852, `ID série trouvé → ${series.id}`);
+check(series.format === "hls", `série en HLS → ${series.format}`);
+check(/\.m3u8/i.test(series.url), `playlist HLS signée → ${/\.m3u8/i.test(series.url) ? "m3u8 présent" : "absente"}`);
+const series2 = await resolver.resolveMetalflix4({
+  title: "Breaking Bad",
+  year: 2008,
+  type: "series",
+  season: 2,
+  episode: 1,
+});
+check(
+  series2.ok && /S02\/E01/i.test(series2.url),
+  `épisode S2E1 ciblé → ${series2.ok ? (series2.url.match(/S\d+\/E\d+/i)?.[0] ?? "sans repère") : series2.stage}`,
+);
 
 console.log("\n— routes du Worker —");
 const worker = await freshWorker();
@@ -125,6 +142,24 @@ check(
   `relais média → ${media.status} ${media.headers.get("content-type")} ${mediaBytes} octets`,
 );
 
+const seriesQuery = new URLSearchParams({
+  title: "Breaking Bad",
+  year: "2008",
+  type: "series",
+  season: "1",
+  episode: "1",
+});
+const seriesMedia = await worker.fetch(
+  new Request(`https://relais.local/api/stream/metalflix4/media?${seriesQuery}`),
+  {},
+  {},
+);
+const seriesLocation = seriesMedia.headers.get("location") || "";
+check(
+  seriesMedia.status === 302 && /\.m3u8/i.test(seriesLocation),
+  `relais série → ${seriesMedia.status} ${/\.m3u8/i.test(seriesLocation) ? "playlist HLS" : "sans playlist"}`,
+);
+
 const badQuery = new URLSearchParams({ title: "Ce Film N'Existe Pas 999", year: "1999", type: "movie" });
 const bad = await worker.fetch(new Request(`https://relais.local/api/stream/metalflix4?${badQuery}`), {}, {});
 const badBody = await bad.json();
@@ -133,8 +168,8 @@ check(bad.status === 502 && badBody.stage === "id", `route inconnue → ${bad.st
 console.log("\n— couverture 15 films —");
 // 3 titres accentués ou apostrophés, 3 numéros d'opus, 3 antérieurs à 2000,
 // 1 titre français différent de l'original. Le test liste aussi les 5 films
-// MP4 connus de la source ; les autres ne publient que du HLS et ne peuvent
-// pas passer ici (MetalFlix - 4 est MP4 uniquement, sans hls.js).
+// MP4 connus de la source ; les autres ne publient que du HLS et ne sont pas
+// ouverts ici (les séries HLS passent par le cadre isolé).
 const COVERAGE = [
   ["Star Wars : The Mandalorian and Grogu", 2026],
   ["Toy Story 5", 2026],
@@ -187,7 +222,7 @@ for (const [title, year] of COVERAGE) {
   }
 }
 // Objectif de la source : 12/15. Il est hors de portée aujourd'hui : 10 des
-// 15 titres ne publient que du HLS. On vérifie donc les 5 films MP4 connus, et
+// 15 films ne publient que du HLS. On vérifie donc les 5 films MP4 connus, et
 // on affiche la couverture réelle sans masquer l'écart.
 check(
   covered >= MP4_FILMS,
