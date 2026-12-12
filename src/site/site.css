@@ -3249,3 +3249,7 @@ html.is-tv .fiche-ep-search { display: none; }
 html.is-tv .fiche-season-card:focus,
 html.is-tv .trailer-card:focus,
 html.is-tv .watch-ep-card:focus { outline: 3px solid #fff; outline-offset: 2px; }
+
+/* Serveur qui ne lit pas ce titre (films uniquement, sur une série). */
+.server-btn:disabled { cursor: not-allowed; }
+.server-btn:disabled .srv-tag { background: transparent; border-style: dashed; color: var(--text-muted); }

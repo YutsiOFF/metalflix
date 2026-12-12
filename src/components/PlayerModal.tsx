@@ -133,6 +133,8 @@ export interface PlayerServerEntry {
   active: boolean;
   /** État du serveur actif : en recherche, lu, ou en échec. */
   status: "checking" | "online" | "offline" | "idle";
+  /** Serveur qui ne lit pas ce titre (ex. : films seulement, sur une série). */
+  disabled?: boolean;
 }
 export interface PlayerServersInfo {
   servers: PlayerServerEntry[];
@@ -2046,15 +2048,25 @@ export default function PlayerModal({
   ].join("|");
   useEffect(() => {
     if (!embed || !onServers) return;
-    const list = serverChoices.length ? serverChoices : SERVERS.filter((provider) => provider.id() === server);
+    // Tous les serveurs sont montrés ; ceux qui ne lisent pas ce titre sont grisés.
+    const usable = new Set([server, ...serverChoices.map((provider) => provider.id())]);
+    const list = SERVERS.filter((provider) => provider.enabled());
     onServers({
-      servers: list.map((provider) => ({
-        id: provider.id(),
-        label: provider.label(),
-        tag: provider.id() === "moviez" ? (subject.type === "series" ? "Séries & films" : "VF / VOSTFR") : "Films",
-        active: provider.id() === server,
-        status: provider.id() === server ? activeStatus : "idle",
-      })),
+      servers: list.map((provider) => {
+        const disabled = !usable.has(provider.id());
+        return {
+          id: provider.id(),
+          label: provider.label(),
+          tag: disabled
+            ? "Films uniquement"
+            : provider.id() === "moviez"
+              ? subject.type === "series" ? "Séries & films" : "VF / VOSTFR"
+              : "Films",
+          active: provider.id() === server,
+          status: provider.id() === server ? activeStatus : "idle",
+          disabled,
+        };
+      }),
       languages: frameMode && languageOptions.length > 1 ? languageOptions : [],
       lang,
     });

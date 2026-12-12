@@ -1943,15 +1943,19 @@
           const status = isActive ? srv.status : 'idle';
           const btn = document.createElement('button');
           btn.type = 'button';
-          btn.className = `server-btn ${isActive ? 'active' : ''} ${isActive && status === 'offline' ? 'offline' : ''}`;
+          btn.className = `server-btn ${isActive ? 'active' : ''} ${(isActive && status === 'offline') || srv.disabled ? 'offline' : ''}`;
           btn.dataset.srvid = srv.id;
+          if (srv.disabled) {
+            btn.disabled = true;
+            btn.title = `${srv.label} ne propose que des films`;
+          }
           btn.innerHTML = `
             <span class="srv-radio">${isActive ? '✓' : ''}</span>
             <span class="srv-dot ${status}"></span>
             <span>${escapeHtml(srv.label)}</span>
             ${srv.tag ? `<span class="srv-tag">${escapeHtml(srv.tag)}</span>` : ''}
           `;
-          btn.addEventListener('click', () => loadPlayerServer('vf', srv.id));
+          if (!srv.disabled) btn.addEventListener('click', () => loadPlayerServer('vf', srv.id));
           serversRow.appendChild(btn);
         });
 
